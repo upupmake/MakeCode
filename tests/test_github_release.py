@@ -102,17 +102,30 @@ def test_release_workflow_finalizes_only_after_uploading_assets():
 
 def test_tree_sitter_dependencies_are_pinned_to_compatible_versions():
     requirements = Path("requirements.txt").read_text(encoding="utf-8").splitlines()
+    optional_requirements = Path("requirements-tree-sitter.txt").read_text(
+        encoding="utf-8"
+    ).splitlines()
     workflow = Path(".github/workflows/build.yml").read_text(encoding="utf-8")
 
-    assert "tree-sitter==0.25.2" in requirements
-    assert "tree-sitter-language-pack==1.14.3" in requirements
+    assert "tree-sitter==0.27.0" in optional_requirements
+    assert "tree-sitter-language-pack==1.28.0" in optional_requirements
+    assert "pyzstd" in optional_requirements
+    runtime_requirements = [
+        line for line in requirements
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert not any(
+        "tree-sitter" in line or "pyzstd" in line
+        for line in runtime_requirements
+    )
     assert not any(
         "tree-sitter" in line and ";" in line
-        for line in requirements
+        for line in optional_requirements
     )
+    assert "-r requirements-tree-sitter.txt" in workflow
     assert (
         "git+https://github.com/xberg-io/tree-sitter-language-pack.git"
-        "@df3bcc39862da6972032d7537d49b782a50a25bb"
+        "@a9a2afd844d21fb287f560ebe971a95ade02f881"
         "#subdirectory=packages/python"
         in workflow
     )
@@ -120,10 +133,10 @@ def test_tree_sitter_dependencies_are_pinned_to_compatible_versions():
 
 def test_bundled_tree_sitter_parsers_match_pinned_release():
     expected_hashes = {
-        "parsers-linux-aarch64.tar.zst": "0ec614cb4dac12551cd7be4273b6c561a342face69b50e1b486db0baf7260ea2",
-        "parsers-linux-x86_64.tar.zst": "935c0990f08cde9f41ff5519de5129b6b73acebcc80a6db647a1aadf5ca19a77",
-        "parsers-macos-arm64.tar.zst": "7097f715d07688e6c12740908c712e67d5672aeb05971dec3b65d19cf7080159",
-        "parsers-windows-x86_64.tar.zst": "03e64093297c3bde2139704af580fc80e34eac1bb08b98f737a325a6f6ee6766",
+        "parsers-linux-aarch64.tar.zst": "712b078142776c51afa4ffec699f594f5cb80259e4a55d2b8b5c3568129a58fb",
+        "parsers-linux-x86_64.tar.zst": "d3a8d86f8fdda5febf434ee2f0496d64c3052fea58b055f64b8cd2d901ff5757",
+        "parsers-macos-arm64.tar.zst": "4609cff6804657b0dad79ccfa03d7882930f5d58a2cd610bd46b77b120760f0d",
+        "parsers-windows-x86_64.tar.zst": "650902f43ca423ebb017a8acbdcbc00e7c7af580e06399cdc2cfb42607538932",
     }
 
     for file_name, expected_hash in expected_hashes.items():

@@ -12,15 +12,16 @@ os.environ["TS_PACK_OFFLINE"] = "1"
 
 import pyzstd
 
+TSLP_VERSION = "1.28.0"
 EXPECTED_PACKAGE_VERSIONS = {
-    "tree-sitter": "0.25.2",
-    "tree-sitter-language-pack": "1.14.3",
+    "tree-sitter": "0.27.0",
+    "tree-sitter-language-pack": TSLP_VERSION,
 }
 EXPECTED_ARCHIVE_SHA256 = {
-    "linux-aarch64": "0ec614cb4dac12551cd7be4273b6c561a342face69b50e1b486db0baf7260ea2",
-    "linux-x86_64": "935c0990f08cde9f41ff5519de5129b6b73acebcc80a6db647a1aadf5ca19a77",
-    "macos-arm64": "7097f715d07688e6c12740908c712e67d5672aeb05971dec3b65d19cf7080159",
-    "windows-x86_64": "03e64093297c3bde2139704af580fc80e34eac1bb08b98f737a325a6f6ee6766",
+    "linux-aarch64": "712b078142776c51afa4ffec699f594f5cb80259e4a55d2b8b5c3568129a58fb",
+    "linux-x86_64": "d3a8d86f8fdda5febf434ee2f0496d64c3052fea58b055f64b8cd2d901ff5757",
+    "macos-arm64": "4609cff6804657b0dad79ccfa03d7882930f5d58a2cd610bd46b77b120760f0d",
+    "windows-x86_64": "650902f43ca423ebb017a8acbdcbc00e7c7af580e06399cdc2cfb42607538932",
 }
 
 
@@ -89,16 +90,18 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="tree-sitter-offline-") as temp_dir:
         cache_dir = Path(temp_dir)
+        libs_dir = cache_dir / "tree-sitter-language-pack" / f"v{TSLP_VERSION}" / "libs"
+        libs_dir.mkdir(parents=True, exist_ok=True)
         with pyzstd.open(archive, "rb") as compressed:
             with tarfile.open(fileobj=compressed) as tar:
-                tar.extractall(cache_dir, filter="data")
+                tar.extractall(libs_dir, filter="data")
 
         parser_library_name = {
-            "win32": "tree_sitter_python.dll",
-            "linux": "libtree_sitter_python.so",
-            "darwin": "libtree_sitter_python.dylib",
+            "win32": "tree_sitter_python_orchard.dll",
+            "linux": "libtree_sitter_python_orchard.so",
+            "darwin": "libtree_sitter_python_orchard.dylib",
         }["linux" if sys.platform.startswith("linux") else sys.platform]
-        parser_library = cache_dir / parser_library_name
+        parser_library = libs_dir / parser_library_name
         if not parser_library.is_file():
             raise FileNotFoundError(parser_library)
 

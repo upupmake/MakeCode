@@ -89,6 +89,8 @@ Provides the following execution primitives:
 
 `FileCreate`, `FileEdit`, and `FilePatch` automatically invoke Tree-sitter for syntax checking after writing files:
 
+This feature depends on the optional `requirements-tree-sitter.txt`; without it, write tools still work normally and only syntax validation is skipped.
+
 - **Multi-language Support**: Automatically detects Python, JavaScript, TypeScript, Go, Rust, and more
 - **Smart Exclusion**: Automatically skips plain text and documentation files (`.md`, `.txt`, `.rst`, `.log`, etc.) to avoid false positives
 - **Detailed Error Reporting**: If syntax errors are detected, the tool result carries precise line/column numbers, showing up to 3 core errors
@@ -635,10 +637,13 @@ Agent/
 ├─ version.py               # version number and update server URL configuration
 ├─ updater.py               # Windows/Linux standalone transactional updater
 ├─ requirements.txt         # project dependencies
+├─ requirements-tree-sitter.txt # optional Tree-sitter syntax validation dependencies
 ├─ README.md
 ├─ README_en.md
 ├─ assets/
 │  └─ MakeCode.command       # Terminal launcher for the packaged macOS release
+├─ scripts/
+│  └─ termux-setup.sh        # Termux/Android source-run dependency installer
 ├─ tools/
 │  ├─ todo.py               # internal todo manager for sub-agents
 │  ├─ ask_user.py            # agent proactive questioning tool
@@ -787,7 +792,7 @@ flowchart TD
 - `utils/mcp_manager.py` manages MCP service configuration loading, client lifecycle, tool extraction, and registration; `utils/mcp_config.py` shares argument parsing and configuration writes between internal `/mcp-add` and external `--mcp-add`.
 - `utils/paths.py` provides centralized install-directory and workspace-directory path derivation; all consumers access paths through shared getters; automatically adapts to PyInstaller frozen and source-code environments.
 - `utils/plan_mode.py` manages Plan/Act mode state and intercepts restricted tool calls in Plan Mode.
-- `system/ts_validator.py` provides Tree-sitter syntax validation, automatically detecting code syntax errors before file writes.
+- `system/ts_validator.py` provides optional Tree-sitter syntax validation, automatically detecting code syntax errors before file writes.
 - `system/commands.py` handles slash command definitions, completion, and interactive panel processing.
 - `system/console_render.py` provides multi-thread-safe console rendering with streaming output and smart truncation (first 50 lines + last 250 lines).
 - `system/stream_render.py` implements a two-phase streaming render engine: Reasoning process uses native append mode with dim styling, Text body uses throttled Live + Markdown real-time rendering with Markdown code block relay support.
@@ -823,8 +828,9 @@ A typical flow looks like this:
 
 ## 5. Requirements
 
-- Supported platforms: Windows X64, macOS ARM64, Linux X64, and Linux ARM64 (GLIBC 2.31+)
-- Source runs require Python 3.10+
+- Supported platforms: Windows X64, macOS ARM64 (macOS 15+), Linux X64, and Linux ARM64 (GLIBC 2.31+)
+- Android aarch64 (Termux): source runs only; `--simple` recommended; no packaged build
+- Source runs require Python 3.11+
 - Access to an OpenAI Chat or Anthropic Messages endpoint
 - A model that supports the corresponding async streaming message interface
 
@@ -840,7 +846,11 @@ Dependencies currently declared in `requirements.txt`:
 - `textual`
 - `tiktoken`
 - `aiofiles`
-- `tree_sitter_language_pack`
+
+Optional Tree-sitter syntax validation dependencies are declared separately in `requirements-tree-sitter.txt`:
+
+- `tree-sitter`
+- `tree-sitter-language-pack`
 - `pyzstd`
 
 ---
@@ -850,8 +860,44 @@ Dependencies currently declared in `requirements.txt`:
 ### 6.1 Install dependencies
 
 ```bash
+# Base runtime (without Tree-sitter syntax validation)
 pip install -r requirements.txt
+
+# Optional: enable Tree-sitter syntax validation
+pip install -r requirements-tree-sitter.txt
 ```
+
+### 6.1.1 Termux / Android (Source Run)
+
+Android is supported for source runs only; no packaged build is provided. Use `--simple` and skip the optional Tree-sitter dependencies. These steps were verified on aarch64 Termux with Python 3.14.
+
+```bash
+pkg update
+pkg install python rust clang make pkg-config libffi libyaml openssl git
+export ANDROID_API_LEVEL=24
+
+git clone <MakeCode repository URL> ~/MakeCode
+cd ~/MakeCode
+
+python -m pip install --extra-index-url https://termux-user-repository.github.io/pypi/ -r requirements.txt
+python main.py --simple
+```
+
+You can also run the bundled installer and then start MakeCode:
+
+```bash
+bash scripts/termux-setup.sh
+python main.py --simple
+```
+
+Notes:
+
+- `ANDROID_API_LEVEL=24` is required; otherwise Rust extensions such as `jiter` fail during the maturin step with `Failed to determine Android API level`.
+- The TUR PyPI index provides Android wheels for `pydantic-core`, `watchfiles`, and similar packages; packages without a wheel are compiled locally with Rust/clang.
+- Do not run `pip install -r requirements-tree-sitter.txt`. Without it, startup prints a "syntax validation disabled" notice and file writes continue to work.
+- `tiktoken` usually builds; if it fails, only exact token counting is affected and MakeCode falls back to estimation. `scripts/termux-setup.sh` installs it separately and continues on failure.
+- Keep the project under `$HOME`, not `/sdcard`, to avoid Android storage permission restrictions.
+- On first launch, use `/models` to configure a model and API key.
 
 ### 6.2 Prepare Workspace (Important)
 

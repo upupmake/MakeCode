@@ -12,7 +12,5 @@ textual
 prompt_toolkit>=3.0.0
 tiktoken
 aiofiles
-tree-sitter==0.25.2
-tree-sitter-language-pack==1.14.3
-pyzstd
+# 可选 Tree-sitter 语法校验依赖：pip install -r requirements-tree-sitter.txt
 jieba==0.42.1

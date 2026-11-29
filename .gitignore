@@ -38,5 +38,6 @@ t.py
 ts_cache/libs
 *.dll
 *.txt
+!requirements-tree-sitter.txt
 .DS_Store
 ts_cache/.extracted*

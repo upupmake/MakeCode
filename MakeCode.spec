@@ -3,6 +3,7 @@
 import os
 import sys
 import platform
+import importlib.util
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
@@ -27,7 +28,16 @@ for package in ('system', 'tools', 'utils'):
         module for module in collect_submodules(package)
         if module not in non_runtime_modules
     )
-language_pack_hiddenimports = collect_submodules('tree_sitter_language_pack')
+optional_runtime_hiddenimports = []
+optional_runtime_datas = []
+if importlib.util.find_spec('tree_sitter_language_pack') is not None:
+    optional_runtime_hiddenimports.extend(collect_submodules('tree_sitter_language_pack'))
+    optional_runtime_hiddenimports.append('tree_sitter')
+    optional_runtime_datas.extend(copy_metadata('tree-sitter-language-pack'))
+else:
+    print('WARNING: tree-sitter-language-pack not installed; syntax validation will be disabled')
+if importlib.util.find_spec('pyzstd') is not None:
+    optional_runtime_hiddenimports.append('pyzstd')
 prompt_toolkit_hiddenimports = collect_submodules('prompt_toolkit')
 certificate_datas = collect_data_files('certifi')
 jieba_datas = collect_data_files('jieba')
@@ -71,15 +81,13 @@ a = Analysis(
     binaries=[],
     datas=[
         (os.path.join(project_root, 'tiktoken_cache'), 'tiktoken_cache'),
-    ] + updater_datas + ts_cache_datas + certificate_datas + jieba_datas + copy_metadata('fastmcp') + copy_metadata('tree-sitter-language-pack'),
-    hiddenimports=project_hiddenimports + language_pack_hiddenimports + prompt_toolkit_hiddenimports + [
+    ] + updater_datas + ts_cache_datas + certificate_datas + jieba_datas + optional_runtime_datas + copy_metadata('fastmcp'),
+    hiddenimports=project_hiddenimports + optional_runtime_hiddenimports + prompt_toolkit_hiddenimports + [
         'tiktoken_ext.openai_public',
         'tiktoken_ext',
         'rich',
         'textual',
         'prompt_toolkit',
-        'pyzstd',
-        'tree_sitter',
         'jieba',
     ],
     hookspath=[],

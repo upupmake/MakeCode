@@ -10,8 +10,8 @@ MakeCode 是终端 AI 编码代理，支持 Textual TUI、`--simple` 纯终端�
 - 工作区与模型初始化：`init.py`
 - 全部 LLM Prompt：`prompts.py`
 - 版本号与更新地址：`version.py`
-- 源码运行：Python 3.10+；CI 使用 Python 3.12
-- 发布平台：Windows X64、macOS ARM64、Linux X64、Linux ARM64（GLIBC 2.31+）
+- 源码运行：Python 3.11+；CI 使用 Python 3.12
+- 发布平台：Windows X64、macOS ARM64（macOS 15+）、Linux X64、Linux ARM64（GLIBC 2.31+）
 
 ## 环境与命令
 
@@ -20,6 +20,9 @@ MakeCode 是终端 AI 编码代理，支持 Textual TUI、`--simple` 纯终端�
 ```bash
 # 运行依赖
 python3.13 -m pip install -r requirements.txt
+
+# 可选：Tree-sitter 语法校验
+python3.13 -m pip install -r requirements-tree-sitter.txt
 
 # 开发工具：ruff、mypy、pytest、xdist
 python3.13 -m pip install -r requirements-dev.txt
@@ -75,7 +78,7 @@ CI 使用 Python 3.12：`.github/workflows/build.yml` 先跑 `quality`，再跑 
 4. headless 默认 `permission_mode=bypassPermissions` 是产品设计，不是漏洞。不要擅自改回 `default`，也不要新增 max-turns、max-budget、限流等非协议必需限制。`DelegateTasks` 是唯一不注册给 headless 的能力。
 5. Skills 不打包进发布产物。默认安装到 `paths.install_skills_dir()`（软件级共享目录）；只有用户明确要求工作区隔离时才装到 `workdir/.makecode/skills/`。发现优先级：安装目录 > 工作区 `.makecode/skills` > 旧 `workdir/skills`。
 6. 路径环境变量必须在启动 MakeCode 前设置。`memory`、MCP 管理器、`ModelManager` 等模块会在 import 时缓存路径，运行中修改不保证生效：`MAKECODE_CONFIG_DIR`、`MAKECODE_WORKSPACE_CONFIG_DIR`、`MAKECODE_SKILLS_DIRS`、`MAKECODE_MCP_CONFIG`。
-7. 依赖策略：`tree-sitter==0.25.2`、`tree-sitter-language-pack==1.14.3`、`openai`、`anthropic`、`fastmcp` 必须精确锁定；Textual/Rich 不锁版本，以最新版为开发目标，不为旧版本或“未来接口变化”添加兼容分支。
+7. 依赖策略：默认运行依赖见 `requirements.txt`；Tree-sitter 语法校验是可选能力，相关依赖（`tree-sitter==0.27.0`、`tree-sitter-language-pack==1.28.0`、`pyzstd`）集中在 `requirements-tree-sitter.txt`。`openai`、`anthropic`、`fastmcp` 继续精确锁定；Textual/Rich 不锁版本，以最新版为开发目标，不为旧版本或“未来接口变化”添加兼容分支。未安装可选依赖时，写入工具必须继续可用，只跳过语法校验。
 8. 新增仅由 CI 或人工运行的 `tools/` 脚本时，同步加入 `MakeCode.spec` 的 `non_runtime_modules` 和 CI 打包守卫；不要把 tests、live_tests、开发依赖打进发布包。
 
 ## 测试约定
@@ -101,6 +104,7 @@ CI 使用 Python 3.12：`.github/workflows/build.yml` 先跑 `quality`，再跑 
 ## 构建与发布
 
 - 发布必须由用户明确发起。没有授权不得 commit、push、打 tag 或创建 GitHub Release。
+- CI 构建发布包前必须安装 `requirements-tree-sitter.txt`，确保发布包保留语法校验能力。
 - 正式安装包只能由 `.github/workflows/build.yml` 在 GitHub Actions 构建、压缩、校验并上传。不要在本地运行 PyInstaller 生成发布包，也不要用本地 `dist/` 制作发布 ZIP。
 - 版本号在 `version.py`。`v*` tag 触发 Actions，五个必需资产为：`MakeCode-Windows-X64.zip`、`MakeCode-macOS-ARM64.zip`、`MakeCode-Linux-X64.zip`、`MakeCode-Linux-ARM64.zip`、`version.json`。
 - 新 Release 先以非 latest 创建；只有五个资产齐全并通过校验后才设为 latest，随后只清理同一 `MAJOR.MINOR` 版本线内的旧 patch。

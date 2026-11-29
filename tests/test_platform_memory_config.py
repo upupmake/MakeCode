@@ -1,8 +1,12 @@
 import asyncio
 import base64
 import json
+import os
 import shlex
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -801,7 +805,7 @@ def test_ts_validator_archive_marker_changes_with_archive_content(tmp_path):
     archive.write_bytes(b"old parser archive")
     old_marker = ts_validator._archive_marker(tmp_path, archive)
 
-    archive.write_bytes(b"v1.14.3 parser archive")
+    archive.write_bytes(b"v1.28.0 parser archive")
     new_marker = ts_validator._archive_marker(tmp_path, archive)
 
     assert old_marker != new_marker
@@ -810,6 +814,9 @@ def test_ts_validator_archive_marker_changes_with_archive_content(tmp_path):
 
 
 def test_ts_validator_configure_cache_dir_uses_pack_config(monkeypatch, tmp_path):
+    if ts_validator.PackConfig is None:
+        pytest.skip("tree-sitter-language-pack is not installed")
+
     configure_mock = Mock()
     monkeypatch.setattr(ts_validator, "configure", configure_mock)
 
@@ -825,6 +832,50 @@ def test_ts_validator_configure_cache_dir_fails_open(monkeypatch, tmp_path):
 
     assert not ts_validator._configure_cache_dir(tmp_path)
     assert not ts_validator._TS_VALIDATOR_AVAILABLE
+
+
+def test_ts_validator_skips_when_tree_sitter_unavailable(monkeypatch):
+    monkeypatch.setattr(ts_validator, "_TS_VALIDATOR_AVAILABLE", True)
+    monkeypatch.setattr(ts_validator, "get_parser", None)
+    monkeypatch.setattr(ts_validator, "detect_language_from_path", None)
+
+    assert ts_validator.validate_code("main.py", "def broken(") == (True, "")
+
+
+def test_ts_validator_init_skips_without_tree_sitter_package(monkeypatch):
+    monkeypatch.setattr(ts_validator, "_TS_PACK_AVAILABLE", False)
+    monkeypatch.setattr(ts_validator, "_TS_VALIDATOR_AVAILABLE", True)
+    monkeypatch.setattr(ts_validator, "_TS_VALIDATOR_WARNING_PRINTED", False)
+
+    ts_validator.init_ts_cache()
+
+    assert not ts_validator._TS_VALIDATOR_AVAILABLE
+
+
+def test_ts_validator_module_imports_without_tree_sitter():
+    code = """
+import sys
+
+class Blocker:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in {"tree_sitter_language_pack", "tree_sitter", "pyzstd"}:
+            raise ImportError(name)
+        return None
+
+sys.meta_path.insert(0, Blocker())
+import main
+from system.ts_validator import _TS_PACK_AVAILABLE, validate_code
+assert _TS_PACK_AVAILABLE is False
+assert validate_code("main.py", "def broken(") == (True, "")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parent.parent,
+        env={**os.environ, "MAKECODE_NON_INTERACTIVE": "1"},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_ts_validator_does_not_load_uncached_language(monkeypatch):

@@ -88,6 +88,8 @@ MakeCode 采用严格的工作区（Workspace）隔离机制。所有路径和�
 
 `FileCreate`、`FileEdit` 和 `FilePatch` 在写入文件后会自动调用 Tree-sitter 进行语法校验：
 
+该功能依赖可选的 `requirements-tree-sitter.txt`；未安装时写入工具仍正常工作，仅跳过语法校验。
+
 - **多语言支持**：自动检测 Python、JavaScript、TypeScript、Go、Rust 等多种编程语言
 - **智能排除**：自动跳过纯文本和文档文件（`.md`、`.txt`、`.rst`、`.log` 等），避免误报
 - **详细报错**：若检测到语法错误，在工具结果中附加精确的行号和列号，最多展示前 3 个核心错误
@@ -612,10 +614,13 @@ Agent/
 ├─ version.py               # 版本号与更新服务器地址配置
 ├─ updater.py               # Windows/Linux 独立事务更新器
 ├─ requirements.txt         # 项目依赖
+├─ requirements-tree-sitter.txt # 可选 Tree-sitter 语法校验依赖
 ├─ README.md
 ├─ README_en.md
 ├─ assets/
 │  └─ MakeCode.command       # macOS 打包版 Terminal 启动脚本
+├─ scripts/
+│  └─ termux-setup.sh        # Termux/Android 源码运行依赖安装脚本
 ├─ tools/
 │  ├─ todo.py               # 子智能体内部 Todo 管理工具
 │  ├─ ask_user.py            # Agent 主动向用户提问工具
@@ -762,7 +767,7 @@ flowchart TD
 - `utils/mcp_manager.py` 负责 MCP 服务配置加载、客户端生命周期管理、工具提取与注册；`utils/mcp_config.py` 为内部 `/mcp-add` 和外部 `--mcp-add` 共享参数解析与配置写入。
 - `utils/paths.py` 集中提供安装目录与工作区目录下的路径派生，所有消费者通过共享 getter 访问；PyInstaller 冻结与源码运行环境自动适配。
 - `utils/plan_mode.py` 管理 Plan/Act 模式状态，拦截 Plan Mode 下的受限工具调用。
-- `system/ts_validator.py` 提供 Tree-sitter 语法验证，在文件写入前自动检测语法错误。
+- `system/ts_validator.py` 提供可选的 Tree-sitter 语法验证，在文件写入前自动检测语法错误。
 - `system/commands.py` 负责斜杠命令的定义、补全与交互式面板处理。
 - `system/console_render.py` 提供多线程安全的控制台渲染，支持流式输出和智能截断（保留开头 50 行 + 结尾 250 行）。
 - `system/stream_render.py` 实现两阶段流式渲染引擎：Reasoning 思考过程采用原生 append 模式配合 dim 样式，Text 正文采用带节流（Throttle）的 Live + Markdown 实时渲染，并支持 Markdown 代码块接力渲染。
@@ -797,8 +802,9 @@ flowchart TD
 
 ## 5. 环境要求
 
-- 支持平台：Windows X64、macOS ARM64、Linux X64、Linux ARM64（GLIBC 2.31+）
-- 源码运行需要 Python 3.10+
+- 支持平台：Windows X64、macOS ARM64（macOS 15+）、Linux X64、Linux ARM64（GLIBC 2.31+）
+- Android aarch64（Termux）：仅支持源码运行，建议使用 `--simple` 模式，不提供打包版
+- 源码运行需要 Python 3.11+
 - 可用的 OpenAI Chat 或 Anthropic Messages 接口
 - 模型支持对应的异步流式消息接口
 
@@ -814,7 +820,11 @@ flowchart TD
 - `textual`
 - `tiktoken`
 - `aiofiles`
-- `tree_sitter_language_pack`
+
+可选的 Tree-sitter 语法校验依赖单独声明在 `requirements-tree-sitter.txt`：
+
+- `tree-sitter`
+- `tree-sitter-language-pack`
 - `pyzstd`
 
 ---
@@ -824,8 +834,44 @@ flowchart TD
 ### 6.1 安装依赖
 
 ```bash
+# 基础运行（不含 Tree-sitter 语法校验）
 pip install -r requirements.txt
+
+# 可选：启用 Tree-sitter 语法校验
+pip install -r requirements-tree-sitter.txt
 ```
+
+### 6.1.1 Termux / Android（源码运行）
+
+Android 上只支持源码运行，不提供打包版；建议使用 `--simple` 模式，并跳过可选的 Tree-sitter 依赖。以下步骤已在 aarch64 Termux（Python 3.14）验证。
+
+```bash
+pkg update
+pkg install python rust clang make pkg-config libffi libyaml openssl git
+export ANDROID_API_LEVEL=24
+
+git clone <MakeCode 仓库地址> ~/MakeCode
+cd ~/MakeCode
+
+python -m pip install --extra-index-url https://termux-user-repository.github.io/pypi/ -r requirements.txt
+python main.py --simple
+```
+
+也可以直接运行仓库中的安装脚本，再启动：
+
+```bash
+bash scripts/termux-setup.sh
+python main.py --simple
+```
+
+注意事项：
+
+- 必须设置 `ANDROID_API_LEVEL=24`，否则 `jiter` 等 Rust 扩展会在 maturin 阶段报 `Failed to determine Android API level`。
+- TUR PyPI 源提供 `pydantic-core`、`watchfiles` 等 Android wheel；没有 wheel 的包会在本机用 Rust/clang 编译。
+- 不要执行 `pip install -r requirements-tree-sitter.txt`。未安装时启动会提示“语法校验已禁用”，文件写入仍然正常。
+- `tiktoken` 通常可以编译；如果失败，只影响 Token 精确计数，程序会回退到估算模式。`scripts/termux-setup.sh` 会单独安装它并在失败时继续。
+- 项目请放在 `$HOME` 下，不要放在 `/sdcard`，避免 Android 存储权限限制。
+- 首次启动使用 `/models` 配置模型和 API Key。
 
 ### 6.2 准备工作区（重要）
 

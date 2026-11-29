@@ -9,19 +9,37 @@ from pathlib import Path
 # 防止模块在 import 时读取配置从而触发默认缓存或网络行为
 os.environ["TS_PACK_OFFLINE"] = "1"
 
-import pyzstd
-from tree_sitter_language_pack import (
-    PackConfig,
-    ProcessConfig,
-    configure,
-    detect_language_from_path,
-    downloaded_languages,
-    get_parser,
-    process,
-)
+try:
+    import pyzstd
+except ImportError:
+    pyzstd = None
+
+try:
+    from tree_sitter_language_pack import (
+        PackConfig,
+        ProcessConfig,
+        configure,
+        detect_language_from_path,
+        downloaded_languages,
+        get_parser,
+        process,
+    )
+    from tree_sitter_language_pack import (
+        cache_dir as pack_cache_dir,
+    )
+except ImportError:
+    PackConfig = None
+    ProcessConfig = None
+    configure = None
+    detect_language_from_path = None
+    downloaded_languages = None
+    get_parser = None
+    process = None
+    pack_cache_dir = None
 
 from utils import paths
 
+_TS_PACK_AVAILABLE = configure is not None
 _TS_VALIDATOR_AVAILABLE = False
 _TS_VALIDATOR_WARNING_PRINTED = False
 _TS_CACHED_LANGUAGES = frozenset()
@@ -61,6 +79,9 @@ def _mark_ts_unavailable(message: str) -> None:
 
 
 def _configure_cache_dir(cache_dir: Path) -> bool:
+    if configure is None or PackConfig is None:
+        _mark_ts_unavailable("tree-sitter-language-pack 未安装或导入失败，语法校验已禁用。")
+        return False
     try:
         configure(PackConfig(cache_dir=str(cache_dir)))
         return True
@@ -75,6 +96,13 @@ def init_ts_cache():
     同时兼容开发环境和 PyInstaller 打包环境。
     提取 .zst 压缩包中的预编译解析器，并设置环境变量强制离线模式。
     """
+    if not _TS_PACK_AVAILABLE:
+        _mark_ts_unavailable("tree-sitter-language-pack 未安装或导入失败，语法校验已禁用。")
+        return
+    if pyzstd is None:
+        _mark_ts_unavailable("未安装 pyzstd，语法校验解析器缓存无法解压。")
+        return
+
     is_frozen = getattr(sys, 'frozen', False)
     
     # 动态将 PyInstaller 的临时目录添加到 Windows DLL 搜索路径中
@@ -97,21 +125,21 @@ def init_ts_cache():
 
     # 2. 定位目标目录 (Destination)
     dst_cache_dir = paths.install_ts_cache_dir()
-    libs_dir = dst_cache_dir / "libs" / platform_key
-    libs_dir.mkdir(parents=True, exist_ok=True)
+    cache_root = dst_cache_dir / "libs" / platform_key
+    cache_root.mkdir(parents=True, exist_ok=True)
 
     # 3. 设置环境变量，强制指定缓存目录并完全禁用网络下载
-    os.environ["TREE_SITTER_LANGUAGE_PACK_CACHE_DIR"] = str(libs_dir)
-    os.environ["TS_PACK_CACHE_DIR"] = str(libs_dir)
+    os.environ["TREE_SITTER_LANGUAGE_PACK_CACHE_DIR"] = str(cache_root)
+    os.environ["TS_PACK_CACHE_DIR"] = str(cache_root)
     os.environ["TS_PACK_OFFLINE"] = "1"
 
     # 如果库已加载，必须调用其官方 configure API 通知它刷新缓存路径
-    if not _configure_cache_dir(libs_dir):
+    if not _configure_cache_dir(cache_root):
         return
 
-    if not pyzstd:
-        _mark_ts_unavailable("pyzstd 不可用，语法校验解析器缓存无法解压。")
-        return
+    # 1.28.0 起 cache_dir() 会解析为 <cache_root>/tree-sitter-language-pack/v{version}/libs
+    libs_dir = Path(pack_cache_dir())
+    libs_dir.mkdir(parents=True, exist_ok=True)
 
     # 4. 检查并按需解压当前平台解析器包
     zst_file = src_cache_dir / f"parsers-{platform_key}.tar.zst"

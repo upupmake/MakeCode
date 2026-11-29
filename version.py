@@ -1,4 +1,4 @@
-CURRENT_VERSION = "6.17.1"
+CURRENT_VERSION = "6.17.2"
 
 GITHUB_RELEASE_BASE_URL = "https://github.com/upupmake/MakeCode/releases/latest/download"
 VERSION_CHECK_URL = f"{GITHUB_RELEASE_BASE_URL}/version.json"
