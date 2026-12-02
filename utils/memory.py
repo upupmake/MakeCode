@@ -994,6 +994,7 @@ async def memory_agent_loop(
     post_tui(TuiRegion.BACKGROUND, active=True)
     saved_outputs: list[dict] = []
     had_error = False
+    memory_changed = False
     try:
         post_tui(TuiRegion.BACKGROUND, "\n[bold yellow]🧠 正在管理长期记忆...[/bold yellow]")
         post_tui(TuiRegion.BACKGROUND, "[bold yellow]📓 记忆[/bold yellow]")
@@ -1019,7 +1020,7 @@ async def memory_agent_loop(
             except Exception as e:
                 post_tui(TuiRegion.BACKGROUND, f"[bold red]记忆管理器错误：{e}[/bold red]")
                 post_tui(TuiRegion.BACKGROUND, "[#aaaaaa]记忆管理流程已结束。[/#aaaaaa]")
-                if raise_on_error:
+                if raise_on_error and not memory_changed:
                     raise RuntimeError(f"Memory management failed: {e}") from e
                 return saved_outputs
 
@@ -1038,7 +1039,7 @@ async def memory_agent_loop(
                     continue
                 break
 
-            memory_changed = False
+            round_memory_changed = False
             for tool_call in memory_tool_calls:
                 tool_name = tool_call.get("name")
                 tool_id = tool_call.get("id")
@@ -1069,7 +1070,9 @@ async def memory_agent_loop(
                             tool_error = bool(output.get("missing_ids")) and not tool_changed
                         elif tool_name == "UpdateLongTermMemory" and isinstance(output, dict):
                             tool_changed = True
-                        memory_changed = memory_changed or tool_changed
+                        if tool_changed:
+                            memory_changed = True
+                            round_memory_changed = True
                     except ToolArgumentValidationError as exc:
                         tool_error = True
                         output = str(exc)
@@ -1091,9 +1094,9 @@ async def memory_agent_loop(
             current_round = round_index + 1
             remaining_rounds = max_iterations - current_round
             if remaining_rounds > 0:
-                latest_memory_content = render_long_term_memory_markdown() if memory_changed else ""
+                latest_memory_content = render_long_term_memory_markdown() if round_memory_changed else ""
                 latest_memory_section = ""
-                if memory_changed:
+                if round_memory_changed:
                     latest_memory_section = (
                         "Latest long-term memory state after successful tool calls:\n\n"
                         f"{latest_memory_content or '(empty)'}\n\n"
@@ -1112,8 +1115,13 @@ async def memory_agent_loop(
 
         if not saved_outputs:
             post_tui(TuiRegion.BACKGROUND, "[yellow]长期记忆没有变更。[/yellow]")
+        if raise_on_error and had_error and memory_changed:
+            post_tui(
+                TuiRegion.BACKGROUND,
+                "[yellow]🧠 部分记忆工具失败，但已提交的记忆变更无法回滚，本次压缩继续提交。[/yellow]",
+            )
         post_tui(TuiRegion.BACKGROUND, "[#aaaaaa]记忆管理流程已结束。[/#aaaaaa]")
-        if raise_on_error and had_error:
+        if raise_on_error and had_error and not memory_changed:
             raise RuntimeError("Memory management completed with tool errors.")
         return saved_outputs
     finally:

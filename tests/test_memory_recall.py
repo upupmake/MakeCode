@@ -625,6 +625,116 @@ class MemoryRecallTests(unittest.IsolatedAsyncioTestCase):
                     raise_on_error=True,
                 )
 
+    async def test_memory_agent_strict_mode_keeps_committed_changes_when_a_tool_fails(self):
+        initial_messages = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "manage memory"},
+        ]
+        fake_client = Mock()
+        fake_client.get_memory_decision_messages.return_value = initial_messages
+        fake_client.format_tools.return_value = []
+        fake_client.generate_stream.return_value = object()
+        fake_client.format_tool_result.side_effect = lambda tool_id, tool_name, output: {
+            "role": "tool",
+            "tool_call_id": tool_id,
+            "name": tool_name,
+            "content": output,
+        }
+        handler = Mock(return_value={"id": "mem_new"})
+
+        with patch.object(memory, "create_memory_management_llm_client", return_value=fake_client), \
+                patch.object(memory, "close_async_llm_client", new_callable=AsyncMock), \
+                patch.object(
+                    memory.StreamRenderer,
+                    "render_text_stream_async",
+                    new_callable=AsyncMock,
+                    return_value=(
+                        "",
+                        [
+                            {"id": "call_1", "name": "MissingMemoryTool", "arguments": "{}"},
+                            {
+                                "id": "call_2",
+                                "name": "AppendLongTermMemory",
+                                "arguments": (
+                                    '{"category":"workflow","insight":"x",'
+                                    '"evidence":"y","reuse_condition":"when z"}'
+                                ),
+                            },
+                        ],
+                        {"role": "assistant", "content": None, "stop_reason": "tool_use"},
+                    ),
+                ), \
+                patch.object(memory, "LONG_TERM_MEMORY_TOOL_HANDLERS", {"AppendLongTermMemory": handler}), \
+                 patch.object(memory, "post_tui"), \
+                 patch.object(memory, "_render_agent_response_message"):
+            outputs = await memory.memory_agent_loop(
+                conversation_text="[]",
+                summary="summary",
+                reason="test",
+                current_memory_content="",
+                tools=[],
+                max_iterations=1,
+                raise_on_error=True,
+            )
+
+        handler.assert_called_once()
+        self.assertEqual([item["tool"] for item in outputs], ["MissingMemoryTool", "AppendLongTermMemory"])
+
+    async def test_memory_agent_strict_mode_keeps_committed_changes_when_next_round_fails(self):
+        initial_messages = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "manage memory"},
+        ]
+        fake_client = Mock()
+        fake_client.get_memory_decision_messages.return_value = initial_messages
+        fake_client.format_tools.return_value = []
+        fake_client.generate_stream.return_value = object()
+        fake_client.format_tool_result.side_effect = lambda tool_id, tool_name, output: {
+            "role": "tool",
+            "tool_call_id": tool_id,
+            "name": tool_name,
+            "content": output,
+        }
+        handler = Mock(return_value={"id": "mem_new"})
+        first_round = (
+            "",
+            [
+                {
+                    "id": "call_1",
+                    "name": "AppendLongTermMemory",
+                    "arguments": (
+                        '{"category":"workflow","insight":"x",'
+                        '"evidence":"y","reuse_condition":"when z"}'
+                    ),
+                },
+            ],
+            {"role": "assistant", "content": None, "stop_reason": "tool_use"},
+        )
+
+        with patch.object(memory, "create_memory_management_llm_client", return_value=fake_client), \
+                patch.object(memory, "close_async_llm_client", new_callable=AsyncMock), \
+                patch.object(
+                    memory.StreamRenderer,
+                    "render_text_stream_async",
+                    new_callable=AsyncMock,
+                    side_effect=[first_round, RuntimeError("stream failed")],
+                ), \
+                patch.object(memory, "LONG_TERM_MEMORY_TOOL_HANDLERS", {"AppendLongTermMemory": handler}), \
+                 patch.object(memory, "post_tui"), \
+                 patch.object(memory, "_render_agent_response_message"):
+            outputs = await memory.memory_agent_loop(
+                conversation_text="[]",
+                summary="summary",
+                reason="test",
+                current_memory_content="",
+                tools=[],
+                max_iterations=2,
+                raise_on_error=True,
+            )
+
+        handler.assert_called_once()
+        self.assertEqual([item["tool"] for item in outputs], ["AppendLongTermMemory"])
+
     def test_recall_window_drops_oldest_round_when_over_limit(self):
         memory._MEMORY_RECALL_WINDOWS = {"agent_a": [["mem_old"], ["mem_new"]]}
 
