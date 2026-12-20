@@ -476,12 +476,17 @@ class AgentRuntime:
         for row in rows:
             if not isinstance(row, dict) or "id" not in row:
                 continue
+            description = row.get("description", "")
+            if not isinstance(description, str):
+                description = ""
             tasks.append(
                 {
                     "task_id": row["id"],
                     "subject": row.get("subject", ""),
+                    "description": description,
                     "status": row.get("status", ""),
                     "depend_on": list(row.get("depend_on") or []),
+                    "is_runnable": bool(row.get("is_runnable", False)),
                 }
             )
         self._emit_new_event("task_update", tasks=tasks)

@@ -1193,8 +1193,22 @@ def test_run_turn_emits_task_update_after_task_mutation(tmp_path, monkeypatch):
     events = []
     table = {
         "rows": [
-            {"id": "1", "subject": "Plan", "status": "completed", "depend_on": []},
-            {"id": "2", "subject": "Build", "status": "pending", "depend_on": ["1"]},
+            {
+                "id": "1",
+                "subject": "Plan",
+                "description": "Plan the work",
+                "status": "completed",
+                "depend_on": [],
+                "is_runnable": False,
+            },
+            {
+                "id": "2",
+                "subject": "Build",
+                "description": "Build the project\nand run tests",
+                "status": "pending",
+                "depend_on": ["1"],
+                "is_runnable": True,
+            },
         ]
     }
     monkeypatch.setattr(
@@ -1234,14 +1248,18 @@ def test_run_turn_emits_task_update_after_task_mutation(tmp_path, monkeypatch):
                 {
                     "task_id": "1",
                     "subject": "Plan",
+                    "description": "Plan the work",
                     "status": "completed",
                     "depend_on": [],
+                    "is_runnable": False,
                 },
                 {
                     "task_id": "2",
                     "subject": "Build",
+                    "description": "Build the project\nand run tests",
                     "status": "pending",
                     "depend_on": ["1"],
+                    "is_runnable": True,
                 },
             ],
             "seq": updates[0]["seq"],
@@ -1252,6 +1270,43 @@ def test_run_turn_emits_task_update_after_task_mutation(tmp_path, monkeypatch):
     types = [event["type"] for event in events]
     assert types.index("tool_status") < types.index("task_update")
     assert types.index("tool_result") < types.index("task_update")
+
+
+def test_task_update_defaults_missing_description_and_is_runnable(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        runtime_module.tasks_module.TASK_MANAGER,
+        "get_task_table",
+        lambda **kwargs: {
+            "rows": [
+                {
+                    "id": "1",
+                    "subject": "Legacy row",
+                    "status": "pending",
+                    "depend_on": [],
+                }
+            ]
+        },
+    )
+    runtime = AgentRuntime(
+        store=ConversationStore(tmp_path / "conversations"),
+        registry=ToolRegistry(include_ask_user=False),
+        event_handler=events.append,
+    )
+
+    runtime._emit_task_update()
+
+    assert events[-1]["type"] == "task_update"
+    assert events[-1]["tasks"] == [
+        {
+            "task_id": "1",
+            "subject": "Legacy row",
+            "description": "",
+            "status": "pending",
+            "depend_on": [],
+            "is_runnable": False,
+        }
+    ]
 
 
 def test_run_turn_skips_task_update_for_other_tools_and_failed_tasks(

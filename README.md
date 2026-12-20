@@ -1199,7 +1199,7 @@ printf '%s\n' \
 - `tool_status`：每次工具执行输出两条，`status` 为 `start`（`tool_use` 之后、参数校验与执行之前，无 `elapsed_ms`）或 `completed`/`error`（`tool_result` 之后，带 `elapsed_ms`），字段 `tool_use_id`、`name`、`status`、`elapsed_ms`；`system/init.capabilities.tool_status_channel` 为 `stream-json-tool-status-v1`。
 - `tool_progress`：工具执行期间的增量输出（如 `RunTerminalCommand` 的 stdout/stderr），字段 `tool_use_id`、`name`、`output_delta`；仅在 `--include-partial-messages` 时输出，与 `assistant_delta` 同级；`system/init.capabilities.tool_progress_channel` 为 `stream-json-tool-progress-v1`。
 - `heartbeat`：仅在真实进展点输出（模型流式输出、模型请求完成、工具输出、工具完成），15 秒节流，不依赖定时器空转，因此卡住的工具不会持续重置外部空闲超时；字段 `phase`（`model_stream`/`model_request`/`tool_progress`/`tool_completed`）、`tool_name`、`elapsed_ms`（本轮已用时间）、`busy`；`system/init.capabilities.heartbeat_channel` 为 `stream-json-heartbeat-v1`。
-- `task_update`：任务管理类工具（`CreateTasks`、`UpdateTasksContent`、`UpdateTasksStatus`、`UpdateTasksDependencies`、`DeleteAllTasks`）成功执行后输出完整任务快照，字段 `tasks` 为 `[{task_id, subject, status, depend_on}]`；`system/init.capabilities.task_update_channel` 为 `stream-json-task-update-v1`。
+- `task_update`：任务管理类工具（`CreateTasks`、`UpdateTasksContent`、`UpdateTasksStatus`、`UpdateTasksDependencies`、`DeleteAllTasks`）成功执行后输出完整任务快照，字段 `tasks` 为 `[{task_id, subject, description, status, depend_on, is_runnable}]`；`description` 为空时为空串，`is_runnable` 表示该任务当前是否可执行；`system/init.capabilities.task_update_channel` 为 `stream-json-task-update-v1`。
 - 新事件带通用字段：`seq`（运行期事件序号）、`ts`（UTC ISO8601）、`turn_id`（当前轮次标识）。`assistant` 事件内容与既有事件字段保持原样。
 
 headless 每轮请求前会执行与 TUI 相同的两层上下文压缩，并通过 `compact` 事件暴露。`json` 格式把这些事件收在 `result.compactions`；`stream-json` 还会实时输出。

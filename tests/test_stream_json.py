@@ -358,8 +358,10 @@ def test_stream_json_writer_emits_heartbeat_and_task_update_events():
                 {
                     "task_id": "1",
                     "subject": "Plan",
+                    "description": "Plan the work",
                     "status": "completed",
                     "depend_on": [],
+                    "is_runnable": False,
                 }
             ],
             "seq": 9,
@@ -386,8 +388,10 @@ def test_stream_json_writer_emits_heartbeat_and_task_update_events():
                 {
                     "task_id": "1",
                     "subject": "Plan",
+                    "description": "Plan the work",
                     "status": "completed",
                     "depend_on": [],
+                    "is_runnable": False,
                 }
             ],
             "seq": 9,
