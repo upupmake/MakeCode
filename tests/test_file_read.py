@@ -1,3 +1,5 @@
+import pytest
+
 from utils import common, text_tokens
 
 
@@ -87,6 +89,34 @@ def test_file_read_omitting_regions_reads_short_file_in_full(monkeypatch, tmp_pa
     result = common.file_read("sample.txt")
 
     assert result.splitlines() == ["File: sample.txt, Total lines: 2", "1:a", "2:b"]
+
+
+@pytest.mark.parametrize("alias", ["file", "file_path"])
+def test_file_read_accepts_path_aliases(monkeypatch, tmp_path, alias):
+    _workspace(monkeypatch, tmp_path)
+    (tmp_path / "sample.txt").write_text("a\nb\n", encoding="utf-8")
+
+    result = common.file_read(**{alias: "sample.txt"})
+
+    assert result.splitlines() == ["File: sample.txt, Total lines: 2", "1:a", "2:b"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"path": "a.txt", "file": "b.txt"},
+        {"path": "a.txt", "file_path": "b.txt"},
+        {"file": "a.txt", "file_path": "b.txt"},
+    ],
+)
+def test_file_read_rejects_conflicting_path_aliases(monkeypatch, tmp_path, arguments):
+    _workspace(monkeypatch, tmp_path)
+    (tmp_path / "a.txt").write_text("a\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("b\n", encoding="utf-8")
+
+    result = common.file_read(**arguments)
+
+    assert result.startswith("Error: Invalid arguments provided to FileRead.")
 
 
 def test_file_read_output_survives_a_file_edit_round_trip(monkeypatch, tmp_path):

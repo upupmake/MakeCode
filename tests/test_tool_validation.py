@@ -279,6 +279,40 @@ def test_validate_builtin_tool_arguments_allows_file_read_without_regions():
     assert validated == {"path": "example.py", "regions": None}
 
 
+@pytest.mark.parametrize("alias", ["file", "file_path"])
+def test_validate_builtin_tool_arguments_accepts_file_read_path_aliases(alias):
+    validated = validate_builtin_tool_arguments(
+        "FileRead",
+        {alias: "example.py", "regions": [{"start": 1, "end": 2}]},
+        FileRead,
+    )
+
+    assert validated == {
+        "path": "example.py",
+        "regions": [{"start": 1, "end": 2}],
+    }
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"path": "a.py", "file": "b.py"},
+        {"path": "a.py", "file_path": "b.py"},
+        {"file": "a.py", "file_path": "b.py"},
+        {"path": "a.py", "file": "b.py", "file_path": "c.py"},
+    ],
+)
+def test_validate_builtin_tool_arguments_rejects_conflicting_file_read_fields(
+    arguments,
+):
+    with pytest.raises(ToolArgumentValidationError) as exc_info:
+        validate_builtin_tool_arguments("FileRead", arguments, FileRead)
+
+    message = str(exc_info.value)
+    assert "Invalid arguments for FileRead" in message
+    assert "path" in message
+
+
 def test_tool_argument_models_forbid_extra_fields_at_all_levels():
     class Nested(ToolArgumentsModel):
         value: str

@@ -495,6 +495,18 @@ class FileRead(ToolArgumentsModel):
         ),
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_path_aliases(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        alias_keys = [key for key in ("file", "file_path") if key in data]
+        if not alias_keys or "path" in data or len(alias_keys) > 1:
+            return data
+        normalized = dict(data)
+        normalized["path"] = normalized.pop(alias_keys[0])
+        return normalized
+
     @field_validator("regions", mode="before")
     @classmethod
     def parse_stringified_regions(cls, v: Any) -> Any:
@@ -548,11 +560,17 @@ def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:
 
 
 def file_read(
-        path: str, regions: list[dict[str, Any]] | None = None
+        path: str | None = None,
+        regions: list[dict[str, Any]] | None = None,
+        **kwargs: Any,
 ) -> str:
     try:
         try:
-            validated = FileRead.model_validate({"path": path, "regions": regions})
+            arguments: dict[str, Any] = {"regions": regions}
+            if path is not None:
+                arguments["path"] = path
+            arguments.update(kwargs)
+            validated = FileRead.model_validate(arguments)
             path = validated.path
             validated_regions = validated.regions
         except Exception as exc:
