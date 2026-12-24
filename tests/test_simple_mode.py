@@ -742,6 +742,30 @@ def test_update_terminal_title_includes_elapsed_seconds_when_running(monkeypatch
     ]
 
 
+def test_reset_terminal_title_clears_title(monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "_terminal_title_supported", lambda: True)
+    captured = []
+    monkeypatch.setattr(main, "set_terminal_title", captured.append)
+
+    main._reset_terminal_title()
+
+    assert captured == [""]
+
+
+def test_reset_terminal_title_skips_unsupported_terminal(monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "_terminal_title_supported", lambda: False)
+    captured = []
+    monkeypatch.setattr(main, "set_terminal_title", captured.append)
+
+    main._reset_terminal_title()
+
+    assert captured == []
+
+
 def test_interactive_choose_navigates_with_arrow_keys():
     renderer, _ = _make_renderer()
     with create_pipe_input() as pipe:

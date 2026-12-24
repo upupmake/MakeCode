@@ -852,6 +852,12 @@ def _update_terminal_title(*, running: bool = False, elapsed_seconds: int | None
     set_terminal_title(base)
 
 
+def _reset_terminal_title() -> None:
+    if not _terminal_title_supported():
+        return
+    set_terminal_title("")
+
+
 def _refresh_workspace_state() -> None:
     from utils import memory as memory_module
     from utils import tasks as tasks_module
@@ -1621,6 +1627,7 @@ if __name__ == "__main__":
                 startup_load_id=cli_module.STARTUP_LOAD_ID,
             )
     finally:
+        _reset_terminal_title()
         GLOBAL_MCP_MANAGER.stop()
 
     if CONVERSATION_STORE.active_id:

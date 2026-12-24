@@ -42,6 +42,17 @@ def test_set_terminal_title_uses_ansi_escape_sequence(monkeypatch):
     stderr.flush.assert_called_once_with()
 
 
+def test_set_terminal_title_can_clear_to_default_title(monkeypatch):
+    stderr = Mock()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "__stderr__", stderr)
+
+    set_terminal_title("")
+
+    stderr.write.assert_called_once_with("\x1b]0;\x07\x1b]2;\x07")
+    stderr.flush.assert_called_once_with()
+
+
 def test_set_terminal_title_uses_windows_console_api(monkeypatch):
     kernel32 = Mock()
     monkeypatch.setattr(sys, "platform", "win32")
