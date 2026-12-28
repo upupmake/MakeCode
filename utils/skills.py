@@ -27,13 +27,50 @@ def print_formatted_text(value):
 DEFAULT_SKILLS_PROMPT_ENABLED = True
 
 
+def _skill_top_level_entries(skill_dir: Path) -> tuple[list[str], list[str]]:
+    try:
+        entries = list(skill_dir.iterdir())
+    except OSError:
+        return [], []
+    directories: list[str] = []
+    files: list[str] = []
+    for entry in entries:
+        if entry.name in {"SKILL.md", ".DS_Store"}:
+            continue
+        try:
+            if entry.is_dir():
+                directories.append(f"{entry.name}/")
+            elif entry.is_file():
+                files.append(entry.name)
+        except OSError:
+            continue
+    return (
+        sorted(directories, key=str.casefold),
+        sorted(files, key=str.casefold),
+    )
+
+
+def _skill_directory_layout(skill_dir: Path) -> str:
+    directories, files = _skill_top_level_entries(skill_dir)
+    if not directories and not files:
+        return ""
+    lines = ["> Top-level entries in this skill directory (one level only, not expanded):"]
+    if directories:
+        lines.append("> - Directories: " + ", ".join(f"`{name}`" for name in directories))
+    if files:
+        lines.append("> - Files: " + ", ".join(f"`{name}`" for name in files))
+    return "\n".join(lines) + "\n"
+
+
 def get_skill_system_note(skill_dir: str, meta_json: str) -> str:
     """Generate the system note for skill loading, providing workspace context."""
+    layout = _skill_directory_layout(Path(skill_dir))
     return (
         f"> **[SYSTEM NOTE]**\n"
         f"> The absolute workspace path for this skill is: `{skill_dir}`\n"
         f"> Whenever you need to execute commands, read files, or access any directories (e.g., `scripts/`, `example/`, `output/`) mentioned in this skill document, "
-        f"> you MUST resolve them relative to this absolute path (e.g., `{skill_dir}/<relative_path>`).\n\n"
+        f"you MUST resolve them relative to this absolute path (e.g., `{skill_dir}/<relative_path>`).\n"
+        f"{layout}\n"
         f"**Skill Metadata:**\n```json\n{meta_json}\n```\n\n"
     )
 
@@ -152,24 +189,39 @@ class SkillLoader:
         if not skills:
             return "(no skills available)"
 
-        lines = []
-        for i, (name, skill) in enumerate(skills.items(), 1):
-            meta = skill["meta"]
-            desc = str(meta.get("description", "No description provided.")).strip()
-            desc = desc.replace("\n", " ").replace("\r", "")
-            tags = meta.get("tags", "")
-            tags_text = ""
-            if isinstance(tags, list):
-                tags_text = ", ".join(str(tag).strip() for tag in tags if str(tag).strip())
-            elif tags:
-                tags_text = str(tags).strip()
+        grouped: dict[str, list[tuple[str, dict]]] = {}
+        for name, skill in skills.items():
+            root = skill.get("root")
+            root_path = (
+                Path(root).absolute()
+                if isinstance(root, str) and root
+                else Path(skill["path"]).parent.absolute()
+            )
+            grouped.setdefault(root_path.as_posix(), []).append((name, skill))
 
-            line = f"{i}. **{name}**"
-            if tags_text:
-                line += f" [{tags_text}]"
-            line += f"\n   - Description: {desc}"
-            line += f"\n   - Directory: {Path(skill['path']).parent.absolute().as_posix()}"
-            lines.append(line)
+        lines: list[str] = []
+        index = 0
+        for root, entries in grouped.items():
+            if lines:
+                lines.append("")
+            lines.append(f"Directory `{root}`:")
+            for name, skill in entries:
+                index += 1
+                meta = skill["meta"]
+                desc = str(meta.get("description", "No description provided.")).strip()
+                desc = desc.replace("\n", " ").replace("\r", "")
+                tags = meta.get("tags", "")
+                tags_text = ""
+                if isinstance(tags, list):
+                    tags_text = ", ".join(str(tag).strip() for tag in tags if str(tag).strip())
+                elif tags:
+                    tags_text = str(tags).strip()
+
+                line = f"{index}. **{name}**"
+                if tags_text:
+                    line += f" [{tags_text}]"
+                line += f"\n   - Description: {desc}"
+                lines.append(line)
         return "\n".join(lines)
 
     def _model_invocable_skills(self) -> dict[str, dict]:
@@ -284,6 +336,7 @@ class SkillLoader:
             f"{default_path_line}"
             f"{installation_hint}"
             "- The following skills are preloaded into context. When relevant, call `LoadSkill` directly using the exact skill name below.\n\n"
+            "- Skill content, directory location, and relative resource paths are authoritative in the `LoadSkill` result; do not infer a skill directory path from its name.\n\n"
             "## Available Skills\n"
             f"{self.get_descriptions()}"
         )

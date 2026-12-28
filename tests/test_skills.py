@@ -64,6 +64,74 @@ class SkillLoaderTests(unittest.TestCase):
 
             self.assertEqual(loader.skills["shared"]["meta"]["description"], "workspace")
 
+    def test_catalog_groups_skills_by_shared_source_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            install_dir = root / "install"
+            workspace_dir = root / "workspace"
+            self._write_skill(install_dir, "alpha", "alpha description")
+            self._write_skill(install_dir / "group", "beta", "beta description")
+            self._write_skill(workspace_dir, "gamma", "gamma description")
+
+            with patch(
+                "utils.skills._skills_dirs",
+                return_value=[install_dir, workspace_dir],
+            ):
+                loader = SkillLoader()
+
+            descriptions = loader.get_descriptions()
+            install_root = f"Directory `{install_dir.absolute().as_posix()}`:"
+            workspace_root = f"Directory `{workspace_dir.absolute().as_posix()}`:"
+            self.assertEqual(descriptions.count(install_root), 1)
+            self.assertEqual(descriptions.count(workspace_root), 1)
+            self.assertNotIn("   - Directory:", descriptions)
+            self.assertLess(descriptions.index(install_root), descriptions.index("**alpha**"))
+            self.assertLess(descriptions.index("**alpha**"), descriptions.index("**beta**"))
+            self.assertLess(descriptions.index("**beta**"), descriptions.index(workspace_root))
+            self.assertLess(descriptions.index(workspace_root), descriptions.index("**gamma**"))
+
+    def test_load_skill_note_lists_top_level_directories_and_files_only(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            skills_dir = root / "skills"
+            skill_dir = skills_dir / "layout"
+            (skill_dir / "scripts" / "nested").mkdir(parents=True)
+            (skill_dir / "scripts" / "run.sh").write_text("echo hi\n", encoding="utf-8")
+            (skill_dir / "scripts" / "nested" / "deep.txt").write_text("deep\n", encoding="utf-8")
+            (skill_dir / "references").mkdir()
+            (skill_dir / "references" / "guide.md").write_text("guide\n", encoding="utf-8")
+            (skill_dir / "LICENSE.txt").write_text("license\n", encoding="utf-8")
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: layout\ndescription: layout description\n---\nlayout body\n",
+                encoding="utf-8",
+            )
+
+            loader = SkillLoader(skills_dir)
+            content = loader.get_content("layout")
+
+            self.assertIn(
+                "Top-level entries in this skill directory (one level only, not expanded):",
+                content,
+            )
+            self.assertIn("`references/`, `scripts/`", content)
+            self.assertIn("`LICENSE.txt`", content)
+            self.assertNotIn("run.sh", content)
+            self.assertNotIn("guide.md", content)
+            self.assertNotIn("deep.txt", content)
+            self.assertNotIn("`SKILL.md`", content)
+
+    def test_load_skill_note_omits_layout_without_auxiliary_entries(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            skills_dir = root / "skills"
+            self._write_skill_with_frontmatter(skills_dir, "plain", "")
+            loader = SkillLoader(skills_dir)
+
+            content = loader.get_content("plain")
+
+            self.assertNotIn("Top-level entries in this skill directory", content)
+            self.assertIn("plain body", content)
+
     def test_skips_skills_without_name_or_description(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             skills_dir = Path(temp_dir)

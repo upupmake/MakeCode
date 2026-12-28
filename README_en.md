@@ -174,8 +174,8 @@ Runtime artifacts include:
 Supports:
 
 - `LoadSkill`: load the full content of a skill by exact name
-- Skills Catalog injection: append a summary of available skills from install-directory and workspace sources (name, description, tags, and absolute directory) to
-  the end of both orchestrator and sub-agent system prompts
+- Skills Catalog injection: append available skills from install-directory and workspace sources grouped under a shared source-directory path prefix (shown once per source directory) to the end of both orchestrator and sub-agent system prompts, with name, description, and tags per skill;
+  when `LoadSkill` loads a skill it returns that skill's absolute path, top-level directories and files (not expanded recursively), and metadata
 - Skills Catalog toggle:
 
 Skills are loaded from three directories in the following priority order (higher-priority directories override lower-priority skills with the same name):

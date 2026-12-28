@@ -62,6 +62,7 @@ def discover_skills(
                 "meta": metadata,
                 "body": body,
                 "path": str(skill_file),
+                "root": str(skills_dir),
             }
     return skills
 
