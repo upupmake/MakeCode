@@ -503,17 +503,17 @@ MakeCode includes a complete built-in auto-update system supporting version chec
 
 ```python
 CURRENT_VERSION = "6.0.0"
-GITHUB_RELEASE_BASE_URL = "https://github.com/upupmake/MakeCode/releases/latest/download"
-VERSION_CHECK_URL = f"{GITHUB_RELEASE_BASE_URL}/version.json"
-DOWNLOAD_URL = f"{GITHUB_RELEASE_BASE_URL}/MakeCode-Windows-X64.zip"
+UPDATE_BASE_URL = "https://starvpn.forwardforever.top"
+VERSION_CHECK_URL = f"{UPDATE_BASE_URL}/version.json"
+DOWNLOAD_URL = f"{UPDATE_BASE_URL}/MakeCode-Windows-X64.zip"
 ```
 
 #### Update Flow
 
 1. The user runs the TUI `/update` command or external `--update` option
-2. The system fetches `version.json`, compares versions, and selects the current platform asset
+2. The system fetches `version.json` from the update mirror `https://starvpn.forwardforever.top`, compares versions, and selects the current platform asset
 3. If a new version is available, it displays the version and release notes and waits for confirmation; automation can explicitly pass `-y`/`--yes`
-4. It downloads the current platform's complete onedir ZIP and verifies file size and SHA256
+4. It downloads the current platform's complete onedir ZIP from the same mirror and verifies file size and SHA256
 5. It releases the current platform updater and exits the main program
 6. The updater transactionally replaces the application; failures roll back to the old version, while success prompts the user to restart MakeCode manually
 

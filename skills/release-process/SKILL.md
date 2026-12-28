@@ -29,9 +29,9 @@ MakeCode 使用**语义化版本号**（Semantic Versioning），格式为 `MAJO
 # version.py
 CURRENT_VERSION = "3.0.1"  # ← 修改此处
 
-GITHUB_RELEASE_BASE_URL = "https://github.com/upupmake/MakeCode/releases/latest/download"
-VERSION_CHECK_URL = f"{GITHUB_RELEASE_BASE_URL}/version.json"
-DOWNLOAD_URL = f"{GITHUB_RELEASE_BASE_URL}/MakeCode-Windows-X64.zip"
+UPDATE_BASE_URL = "https://starvpn.forwardforever.top"
+VERSION_CHECK_URL = f"{UPDATE_BASE_URL}/version.json"
+DOWNLOAD_URL = f"{UPDATE_BASE_URL}/MakeCode-Windows-X64.zip"
 ```
 
 ### 版本变更检查清单

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from system import updater
+from version import DOWNLOAD_URL, UPDATE_BASE_URL, VERSION_CHECK_URL
 
 
 class _Response:
@@ -21,6 +22,12 @@ class _Response:
 
     def read(self, size: int = -1) -> bytes:
         return self._stream.read(size)
+
+
+def test_update_urls_use_starvpn_mirror():
+    assert UPDATE_BASE_URL == "https://starvpn.forwardforever.top"
+    assert VERSION_CHECK_URL == "https://starvpn.forwardforever.top/version.json"
+    assert DOWNLOAD_URL == "https://starvpn.forwardforever.top/MakeCode-Windows-X64.zip"
 
 
 def test_ssl_context_loads_system_and_bundled_ca():
@@ -150,7 +157,7 @@ def test_windows_asset_supports_legacy_top_level_manifest():
 def test_download_update_uses_linux_platform_asset(tmp_path):
     content = b"linux-update"
     asset = {
-        "download_url": "https://example.com/MakeCode-Linux-X64.zip",
+        "download_url": "https://github.com/upupmake/MakeCode/releases/latest/download/MakeCode-Linux-X64.zip",
         "sha256": hashlib.sha256(content).hexdigest(),
         "size": len(content),
     }
@@ -176,7 +183,9 @@ def test_download_update_uses_linux_platform_asset(tmp_path):
 
     assert archive == tmp_path / "MakeCode-Linux-X64.zip"
     assert archive.read_bytes() == content
-    assert urlopen.call_args.args[0].full_url == asset["download_url"]
+    assert urlopen.call_args.args[0].full_url == (
+        f"{UPDATE_BASE_URL}/MakeCode-Linux-X64.zip"
+    )
     assert urlopen.call_args.kwargs["context"] is ssl_context
 
 
@@ -191,7 +200,7 @@ def test_linux_arm64_platform_key():
 def test_download_update_uses_linux_arm64_platform_asset(tmp_path):
     content = b"linux-arm64-update"
     asset = {
-        "download_url": "https://example.com/MakeCode-Linux-ARM64.zip",
+        "download_url": "https://github.com/upupmake/MakeCode/releases/latest/download/MakeCode-Linux-ARM64.zip",
         "sha256": hashlib.sha256(content).hexdigest(),
         "size": len(content),
     }
@@ -208,7 +217,9 @@ def test_download_update_uses_linux_arm64_platform_asset(tmp_path):
 
     assert archive == tmp_path / "MakeCode-Linux-ARM64.zip"
     assert archive.read_bytes() == content
-    assert urlopen.call_args.args[0].full_url == asset["download_url"]
+    assert urlopen.call_args.args[0].full_url == (
+        f"{UPDATE_BASE_URL}/MakeCode-Linux-ARM64.zip"
+    )
     assert urlopen.call_args.kwargs["context"] is ssl_context
 
 
@@ -271,7 +282,7 @@ def test_macos_asset_requires_platform_manifest():
 def test_download_update_uses_macos_platform_asset(tmp_path):
     content = b"macos-update"
     asset = {
-        "download_url": "https://example.com/MakeCode-macOS-ARM64.zip",
+        "download_url": "https://github.com/upupmake/MakeCode/releases/latest/download/MakeCode-macOS-ARM64.zip",
         "sha256": hashlib.sha256(content).hexdigest(),
         "size": len(content),
     }
@@ -297,7 +308,9 @@ def test_download_update_uses_macos_platform_asset(tmp_path):
 
     assert archive == tmp_path / "MakeCode-macOS-ARM64.zip"
     assert archive.read_bytes() == content
-    assert urlopen.call_args.args[0].full_url == asset["download_url"]
+    assert urlopen.call_args.args[0].full_url == (
+        f"{UPDATE_BASE_URL}/MakeCode-macOS-ARM64.zip"
+    )
     assert urlopen.call_args.kwargs["context"] is ssl_context
 
 

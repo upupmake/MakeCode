@@ -18,11 +18,17 @@ from pathlib import Path
 
 import certifi
 
-from version import CURRENT_VERSION, DOWNLOAD_URL, VERSION_CHECK_URL
+from version import CURRENT_VERSION, UPDATE_BASE_URL, VERSION_CHECK_URL
 
 logger = logging.getLogger(__name__)
 
 _CHUNK_SIZE = 8192
+_UPDATE_ASSET_NAMES = {
+    "windows-x86_64": "MakeCode-Windows-X64.zip",
+    "linux-x86_64": "MakeCode-Linux-X64.zip",
+    "linux-aarch64": "MakeCode-Linux-ARM64.zip",
+    "macos-arm64": "MakeCode-macOS-ARM64.zip",
+}
 
 
 def _current_platform_key() -> str | None:
@@ -146,13 +152,8 @@ def download_update(version_info: dict, progress_callback=None) -> Path | None:
         下载文件的 Path，失败返回 None。
     """
     asset = _get_platform_asset(version_info)
-    url = asset.get("download_url")
-    if not url and UPDATE_PLATFORM_KEY == "windows-x86_64":
-        url = DOWNLOAD_URL
     expected_sha256 = asset.get("sha256", "")
     expected_size = asset.get("size")
-    if not isinstance(url, str) or not url.lower().startswith("https://"):
-        raise ValueError("version.json 中的 download_url 必须使用 HTTPS")
     if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
         raise ValueError("version.json 缺少有效的 sha256")
     if not isinstance(expected_size, int) or expected_size <= 0:
@@ -161,12 +162,8 @@ def download_update(version_info: dict, progress_callback=None) -> Path | None:
     platform_key = UPDATE_PLATFORM_KEY
     if platform_key is None:
         raise RuntimeError("当前平台不支持应用内自动更新")
-    archive_name = {
-        "windows-x86_64": "MakeCode-Windows-X64.zip",
-        "linux-x86_64": "MakeCode-Linux-X64.zip",
-        "linux-aarch64": "MakeCode-Linux-ARM64.zip",
-        "macos-arm64": "MakeCode-macOS-ARM64.zip",
-    }[platform_key]
+    archive_name = _UPDATE_ASSET_NAMES[platform_key]
+    url = f"{UPDATE_BASE_URL}/{archive_name}"
     tmp_dir = tempfile.mkdtemp(prefix="makecode_update_")
     tmp_file = Path(tmp_dir) / archive_name
 

@@ -482,17 +482,17 @@ MakeCode 内置了完整的自动更新系统，支持版本检查、完整目�
 
 ```python
 CURRENT_VERSION = "6.0.0"
-GITHUB_RELEASE_BASE_URL = "https://github.com/upupmake/MakeCode/releases/latest/download"
-VERSION_CHECK_URL = f"{GITHUB_RELEASE_BASE_URL}/version.json"
-DOWNLOAD_URL = f"{GITHUB_RELEASE_BASE_URL}/MakeCode-Windows-X64.zip"
+UPDATE_BASE_URL = "https://starvpn.forwardforever.top"
+VERSION_CHECK_URL = f"{UPDATE_BASE_URL}/version.json"
+DOWNLOAD_URL = f"{UPDATE_BASE_URL}/MakeCode-Windows-X64.zip"
 ```
 
 #### 更新流程
 
 1. 用户执行 TUI `/update` 或外部 `--update` 命令
-2. 系统从 GitHub latest Release 获取 `version.json`，比较版本号并选择当前平台资产
+2. 系统从更新镜像 `https://starvpn.forwardforever.top` 获取 `version.json`，比较版本号并选择当前平台资产
 3. 若有新版本，展示版本号与更新说明，等待用户确认；自动化脚本可显式传入 `-y`/`--yes`
-4. 下载当前平台完整 onedir ZIP，并校验文件大小与 SHA256
+4. 从同一镜像地址下载当前平台完整 onedir ZIP，并校验文件大小与 SHA256
 5. 释放当前平台 updater，主程序退出
 6. updater 事务替换应用；失败时回滚旧版本，成功时提示用户手动重新启动 MakeCode
 
