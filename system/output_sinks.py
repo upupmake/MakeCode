@@ -230,6 +230,16 @@ class StreamJsonWriter:
                 )
             )
             return
+        if event_type == "injection":
+            self.write(
+                self._new_event_payload(
+                    "injection",
+                    event,
+                    tokens=event.get("tokens", []),
+                    count=event.get("count", 0),
+                )
+            )
+            return
         if event_type == "compact":
             self.write({**event, "session_id": self._session_id})
             return

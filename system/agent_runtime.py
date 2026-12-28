@@ -98,6 +98,7 @@ class _PendingInjection:
 
     metadata: dict[str, Any]
     render: Callable[[set[str]], tuple[str, list[str]] | None]
+    turn_scoped: bool = False
 
 
 def _xml_text(value: str) -> str:
@@ -155,9 +156,9 @@ def _normalize_notification_item(
                 index + 1,
             )
             return None
-    elif not isinstance(preview, str):
+    elif not (isinstance(text, str) and text) and not isinstance(preview, str):
         logger.warning(
-            "忽略通知 %s 的第 %d 项：%s 缺少 preview。",
+            "忽略通知 %s 的第 %d 项：%s 缺少 text 或 preview。",
             notification_id,
             index + 1,
             intent,
@@ -238,7 +239,10 @@ def format_notification(notification_id: str, items: list[dict[str, Any]]) -> st
                 f'  <message delivery_id="{delivery_id}" intent="{intent}" '
                 f'from="{sender}" created_at="{created_at}">'
             )
-            lines.append(f"    <preview>{_xml_text(item['preview'])}</preview>")
+            if item["text"]:
+                lines.append(f"    <text>{_xml_text(item['text'])}</text>")
+            else:
+                lines.append(f"    <preview>{_xml_text(item['preview'])}</preview>")
             lines.append("  </message>")
         lines.append("")
     lines.append("  <instruction>")
@@ -975,6 +979,7 @@ class AgentRuntime:
             _PendingInjection(
                 {"notification": True, "notification_id": notification_id},
                 render,
+                turn_scoped=True,
             )
         )
 
@@ -998,6 +1003,17 @@ class AgentRuntime:
                 records.append(self._pending_injections.get_nowait())
             except asyncio.QueueEmpty:
                 return records
+
+    def _discard_stale_notification_injections(self) -> None:
+        records = self._drain_injections()
+        if not records:
+            return
+        kept = [record for record in records if not record.turn_scoped]
+        dropped = len(records) - len(kept)
+        for record in kept:
+            self._pending_injections.put_nowait(record)
+        if dropped:
+            logger.debug("丢弃上一轮残留的通知注入 %d 项。", dropped)
 
     def _inject_pending_injections(self) -> None:
         records = self._drain_injections()
@@ -1027,6 +1043,18 @@ class AgentRuntime:
             }
         )
         self._save()
+        tokens: list[str] = []
+        seen_tokens: set[str] = set()
+        for _, _, delivery_ids in rendered:
+            for token in delivery_ids:
+                if token not in seen_tokens:
+                    seen_tokens.add(token)
+                    tokens.append(token)
+        self._emit_new_event(
+            "injection",
+            tokens=tokens,
+            count=len(rendered),
+        )
 
     def _save(self) -> None:
         self.store.save_messages(self.messages, runtime=self._runtime_metadata())
@@ -1044,6 +1072,7 @@ class AgentRuntime:
         images: list[dict[str, Any]] | None = None,
     ) -> TurnResult:
         started = time.perf_counter()
+        self._discard_stale_notification_injections()
         self._turn_injected_ids = set()
         self._handlers = {}
         self._permission_denials = []

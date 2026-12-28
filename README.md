@@ -1044,6 +1044,7 @@ printf '第一轮：记住暗号 7391\n第二轮：暗号是什么？\n' \
     "configurable_paths": true,
     "skills_dirs_override": true,
     "notification_channel": "stream-json-notification-v1",
+    "injection_channel": "stream-json-injection-v1",
     "status_channel": "stream-json-status-v1",
     "skill_load_channel": "stream-json-skill-load-v1",
     "image_input_channel": "stream-json-image-input-v1",
@@ -1121,7 +1122,8 @@ MakeCode 提供通用的“下一次模型请求前注入上下文”能力，�
         "intent": "todo",
         "from": "agent:agt_789",
         "created_at": "2026-10-27T12:35:00Z",
-        "preview": "待办消息的短摘要。"
+        "preview": "待办消息的短摘要。",
+        "text": "待办消息的完整正文。"
       }
     ]
   }
@@ -1130,10 +1132,11 @@ MakeCode 提供通用的“下一次模型请求前注入上下文”能力，�
 
 - 能力探测：`system/init` 的 `capabilities.notification_channel` 为 `stream-json-notification-v1` 时支持该控制消息；客户端可据此决定是否发送。
 - 注入时机：`AgentRuntime._agent_loop` 在每次调用 `client.generate_stream` 之前取出队列中的通知。正在执行的工具不会被打断，工具结果回填后的下一次模型请求可以看到通知；不会新开 Turn，也不会产生额外的 `result` 事件。
-- `intent=decision` 的 `text` 必填并完整注入（不截断、不摘要替代）；`todo`/`fyi` 只注入 `preview`，完整内容由智能体按需通过工具获取。`count`/`decisions` 由 MakeCode 按实际注入项重新计算。
+- 所有 `intent` 都支持完整 `text`：`decision` 的 `text` 必填；`todo`/`fyi` 有 `text` 时优先注入 `text`，没有时回退 `preview`。任何文本都不截断、不摘要替代；`count`/`decisions` 由 MakeCode 按实际注入项重新计算。
 - 所有文本按 XML 转义后放入受控的 `<notification>` 上下文，作为一条 `role: "user"` 消息插入，消息带 `notification`、`notification_id`、`delivery_ids` 元数据；不会写入 system prompt，也不会修改工具定义。
-- 同一 Turn 内相同 `delivery_id` 只注入一次；多个通知会合并为同一条模型消息。通知在最终模型响应之后到达时留在队列中，等下一次 Turn 处理。
+- 同一 Turn 内相同 `delivery_id` 只注入一次；多个通知会合并为同一条模型消息。通知仅在入队后的当前 Turn 内有效：若在本轮最终模型响应之后到达，不会进入下一 Turn 的上下文，而是在下一次 `run_turn` 开始时被丢弃，由客户端通过新 Turn 的 prompt 重新投递；通用 `enqueue_injection` 仍保持跨 Turn 语义。
 - 队列有上限，满时丢弃最旧的待注入项并记录警告；非法通知记录警告后忽略，不影响当前 Turn。
+- 注入回执：每次实际将注入上下文 append 到消息并保存成功后，在模型请求前输出 `injection` 事件，字段 `tokens`（本次实际应用的 opaque dedupe tokens，展平去重保序）与 `count`（本次实际应用的注入记录数；没有 dedupe tokens 的通用注入也会输出，`tokens: []`、`count > 0`）；`system/init.capabilities.injection_channel` 为 `stream-json-injection-v1`。
 - 进程内调用可使用通用 API `AgentRuntime.enqueue_injection(content, metadata=..., dedupe_ids=...)` 注入任意受控上下文；`enqueue_notification()` 只是该能力对上述结构化通知的适配层。
 
 最小集成示例（同一 Turn 内收到 decision 通知，下一次模型请求可见完整 `<notification>`，Turn 不中断）：
@@ -1190,7 +1193,7 @@ printf '%s\n' \
 
 - `text`：stdout 第一行是 `system/init` JSON，随后输出最终 assistant 文本；诊断信息走 stderr。
 - `json`：先输出一条 `system/init`，之后每轮输出一条 `result` 对象，包含 `result`、`session_id`、`usage`、`compactions`、`is_error`、`permission_denials`、`duration_ms`。
-- `stream-json`：逐行输出 `system/init`、`assistant_delta`（可选）、`reasoning_delta`（可选）、`assistant`、`usage`（每次模型请求完成后的用量）、`tool_use`、`tool_status`（工具开始/结束状态）、`tool_progress`（工具增量输出，可选）、`tool_result`、`heartbeat`（真实进展心跳）、`task_update`（任务快照）、`compact`（压缩事件）、`status`（状态查询响应）、`result`。
+- `stream-json`：逐行输出 `system/init`、`assistant_delta`（可选）、`reasoning_delta`（可选）、`assistant`、`usage`（每次模型请求完成后的用量）、`tool_use`、`tool_status`（工具开始/结束状态）、`tool_progress`（工具增量输出，可选）、`tool_result`、`heartbeat`（真实进展心跳）、`task_update`（任务快照）、`injection`（上下文注入回执）、`compact`（压缩事件）、`status`（状态查询响应）、`result`。
 
 新增事件说明（现有事件形状保持不变）：
 
@@ -1200,6 +1203,7 @@ printf '%s\n' \
 - `tool_progress`：工具执行期间的增量输出（如 `RunTerminalCommand` 的 stdout/stderr），字段 `tool_use_id`、`name`、`output_delta`；仅在 `--include-partial-messages` 时输出，与 `assistant_delta` 同级；`system/init.capabilities.tool_progress_channel` 为 `stream-json-tool-progress-v1`。
 - `heartbeat`：仅在真实进展点输出（模型流式输出、模型请求完成、工具输出、工具完成），15 秒节流，不依赖定时器空转，因此卡住的工具不会持续重置外部空闲超时；字段 `phase`（`model_stream`/`model_request`/`tool_progress`/`tool_completed`）、`tool_name`、`elapsed_ms`（本轮已用时间）、`busy`；`system/init.capabilities.heartbeat_channel` 为 `stream-json-heartbeat-v1`。
 - `task_update`：任务管理类工具（`CreateTasks`、`UpdateTasksContent`、`UpdateTasksStatus`、`UpdateTasksDependencies`、`DeleteAllTasks`）成功执行后输出完整任务快照，字段 `tasks` 为 `[{task_id, subject, description, status, depend_on, is_runnable}]`；`description` 为空时为空串，`is_runnable` 表示该任务当前是否可执行；`system/init.capabilities.task_update_channel` 为 `stream-json-task-update-v1`。
+- `injection`：每次实际注入上下文 append 并保存成功后、下一次模型请求前输出；字段 `tokens`（本次实际应用的 opaque dedupe tokens，展平去重保序）、`count`（本次实际应用的注入记录数，一条 notification 控制消息或一次通用 `enqueue_injection` 均算 1；`tokens` 为空时 `count` 仍大于 0）；不包含 metadata/notification 语义；`system/init.capabilities.injection_channel` 为 `stream-json-injection-v1`。
 - 新事件带通用字段：`seq`（运行期事件序号）、`ts`（UTC ISO8601）、`turn_id`（当前轮次标识）。`assistant` 事件内容与既有事件字段保持原样。
 
 headless 每轮请求前会执行与 TUI 相同的两层上下文压缩，并通过 `compact` 事件暴露。`json` 格式把这些事件收在 `result.compactions`；`stream-json` 还会实时输出。

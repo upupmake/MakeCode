@@ -400,3 +400,30 @@ def test_stream_json_writer_emits_heartbeat_and_task_update_events():
             "session_id": "conv_test",
         },
     ]
+
+
+def test_stream_json_writer_emits_injection_event_with_envelope():
+    stream = StringIO()
+    writer = StreamJsonWriter(stream, session_id="conv_test")
+    writer.handle_runtime_event(
+        {
+            "type": "injection",
+            "tokens": ["dlv_1", "dlv_2"],
+            "count": 1,
+            "seq": 10,
+            "ts": "2026-12-18T12:00:05Z",
+            "turn_id": "turn_1",
+        }
+    )
+
+    assert _lines(stream) == [
+        {
+            "type": "injection",
+            "tokens": ["dlv_1", "dlv_2"],
+            "count": 1,
+            "seq": 10,
+            "ts": "2026-12-18T12:00:05Z",
+            "turn_id": "turn_1",
+            "session_id": "conv_test",
+        }
+    ]

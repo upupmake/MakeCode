@@ -91,6 +91,7 @@ def test_text_mode_emits_init_json_then_answer(runner_env, capsys):
         "configurable_paths": True,
         "skills_dirs_override": True,
         "notification_channel": "stream-json-notification-v1",
+        "injection_channel": "stream-json-injection-v1",
         "status_channel": "stream-json-status-v1",
         "skill_load_channel": "stream-json-skill-load-v1",
         "image_input_channel": "stream-json-image-input-v1",
@@ -382,6 +383,7 @@ def test_init_declares_notification_channel(runner_env, capsys, monkeypatch):
     assert init["capabilities"]["notification_channel"] == (
         "stream-json-notification-v1"
     )
+    assert init["capabilities"]["injection_channel"] == "stream-json-injection-v1"
     assert init["capabilities"]["status_channel"] == "stream-json-status-v1"
 
 

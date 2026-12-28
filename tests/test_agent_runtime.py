@@ -790,7 +790,7 @@ def _decision_item(delivery_id="dlv_decision", text="完整的决策答复正文
 def _todo_item(
     delivery_id="dlv_todo",
     preview="待办消息的短摘要。",
-    text="这条全文不应该出现在通知里。",
+    text="待办消息的完整正文。\n第二行",
 ):
     return {
         "delivery_id": delivery_id,
@@ -848,6 +848,8 @@ def test_notification_is_injected_before_next_model_request(tmp_path, monkeypatc
         [_tool_done(_call("t1", "EchoInjection", {})), _done("finished")]
     )
     runtime = _runtime_with_tool(tmp_path, client, handler, monkeypatch)
+    events = []
+    runtime.event_handler = events.append
     holder["runtime"] = runtime
 
     result = asyncio.run(runtime.run_turn("start"))
@@ -867,9 +869,16 @@ def test_notification_is_injected_before_next_model_request(tmp_path, monkeypatc
     assert "其中 1 条需要决策" in content
     assert "完整的决策答复正文。\n第二行 &lt;keep&gt; &amp; value." in content
     assert "<text>完整的决策答复正文。" in content
-    assert "<preview>待办消息的短摘要。</preview>" in content
-    assert "这条全文不应该出现在通知里。" not in content
+    assert "<text>待办消息的完整正文。\n第二行</text>" in content
+    assert "<preview>" not in content
     assert content.count("</notification>") == 1
+    injection_events = [event for event in events if event["type"] == "injection"]
+    assert len(injection_events) == 1
+    assert injection_events[0]["tokens"] == ["dlv_decision", "dlv_todo"]
+    assert injection_events[0]["count"] == 1
+    assert injection_events[0]["turn_id"] == "turn_1"
+    assert "notification_id" not in injection_events[0]
+    assert "delivery_ids" not in injection_events[0]
 
 
 def test_notification_delivery_ids_are_injected_once_per_turn(tmp_path, monkeypatch):
@@ -917,6 +926,8 @@ def test_multiple_notifications_merge_into_one_model_message(tmp_path, monkeypat
         [_tool_done(_call("t1", "EchoInjection", {})), _done("finished")]
     )
     runtime = _runtime_with_tool(tmp_path, client, handler, monkeypatch)
+    events = []
+    runtime.event_handler = events.append
     holder["runtime"] = runtime
 
     asyncio.run(runtime.run_turn("start"))
@@ -927,6 +938,78 @@ def test_multiple_notifications_merge_into_one_model_message(tmp_path, monkeypat
     assert message["notification_id"] == "ntf_a,ntf_b"
     assert message["delivery_ids"] == ["dlv_todo", "dlv_decision"]
     assert message["content"].count("<notification ") == 2
+    injection_events = [event for event in events if event["type"] == "injection"]
+    assert len(injection_events) == 1
+    assert injection_events[0]["tokens"] == ["dlv_todo", "dlv_decision"]
+    assert injection_events[0]["count"] == 2
+
+
+@pytest.mark.parametrize("intent", ["todo", "fyi"])
+def test_notification_uses_full_text_without_truncation_for_non_decision(
+    tmp_path,
+    monkeypatch,
+    intent,
+):
+    full_text = "完整正文" * 2000 + "\n<结尾>"
+    notification = _notification(
+        {
+            "delivery_id": f"dlv_{intent}",
+            "message_id": "msg_long",
+            "intent": intent,
+            "from": "agent:agt_789",
+            "created_at": "2026-10-27T12:35:00Z",
+            "preview": "短摘要",
+            "text": full_text,
+        }
+    )
+    holder = {}
+
+    def handler(**kwargs):
+        holder["runtime"].enqueue_notification(notification)
+        return "ok"
+
+    client = RecordingClient(
+        [_tool_done(_call("t1", "EchoInjection", {})), _done("finished")]
+    )
+    runtime = _runtime_with_tool(tmp_path, client, handler, monkeypatch)
+    holder["runtime"] = runtime
+
+    asyncio.run(runtime.run_turn("start"))
+
+    content = _injected_messages(client.requests[1])[0]["content"]
+    assert full_text.replace("<", "&lt;").replace(">", "&gt;") in content
+    assert "<preview>" not in content
+
+
+def test_notification_falls_back_to_preview_when_non_decision_text_missing(
+    tmp_path,
+    monkeypatch,
+):
+    notification = _notification(
+        {
+            "delivery_id": "dlv_preview",
+            "intent": "fyi",
+            "from": "user",
+            "preview": "只有摘要正文",
+        }
+    )
+    holder = {}
+
+    def handler(**kwargs):
+        holder["runtime"].enqueue_notification(notification)
+        return "ok"
+
+    client = RecordingClient(
+        [_tool_done(_call("t1", "EchoInjection", {})), _done("finished")]
+    )
+    runtime = _runtime_with_tool(tmp_path, client, handler, monkeypatch)
+    holder["runtime"] = runtime
+
+    asyncio.run(runtime.run_turn("start"))
+
+    content = _injected_messages(client.requests[1])[0]["content"]
+    assert "<preview>只有摘要正文</preview>" in content
+    assert "<text>" not in content
 
 
 def test_notification_preserves_decision_text_and_escapes_xml(tmp_path, monkeypatch):
@@ -1018,6 +1101,8 @@ def test_generic_injection_uses_caller_defined_content(tmp_path, monkeypatch):
         [_tool_done(_call("t1", "EchoInjection", {})), _done("finished")]
     )
     runtime = _runtime_with_tool(tmp_path, client, handler, monkeypatch)
+    events = []
+    runtime.event_handler = events.append
     holder["runtime"] = runtime
 
     asyncio.run(runtime.run_turn("start"))
@@ -1031,6 +1116,33 @@ def test_generic_injection_uses_caller_defined_content(tmp_path, monkeypatch):
     assert injected[0]["role"] == "user"
     assert injected[0]["content"] == "CALLER DEFINED CONTEXT"
     assert injected[0]["delivery_ids"] == ["custom-1"]
+    injection_events = [event for event in events if event["type"] == "injection"]
+    assert len(injection_events) == 1
+    assert injection_events[0]["tokens"] == ["custom-1"]
+    assert injection_events[0]["count"] == 1
+
+
+def test_generic_injection_without_dedupe_ids_emits_empty_tokens(tmp_path, monkeypatch):
+    holder = {}
+
+    def handler(**kwargs):
+        holder["runtime"].enqueue_injection("CALLER CONTEXT WITHOUT TOKENS")
+        return "ok"
+
+    client = RecordingClient(
+        [_tool_done(_call("t1", "EchoInjection", {})), _done("finished")]
+    )
+    runtime = _runtime_with_tool(tmp_path, client, handler, monkeypatch)
+    events = []
+    runtime.event_handler = events.append
+    holder["runtime"] = runtime
+
+    asyncio.run(runtime.run_turn("start"))
+
+    injection_events = [event for event in events if event["type"] == "injection"]
+    assert len(injection_events) == 1
+    assert injection_events[0]["tokens"] == []
+    assert injection_events[0]["count"] == 1
 
 
 def test_injection_queue_drops_oldest_when_full(tmp_path, caplog):
@@ -1051,22 +1163,38 @@ def test_injection_queue_drops_oldest_when_full(tmp_path, caplog):
     assert any("消息注入队列已满" in record.message for record in caplog.records)
 
 
-def test_notification_queued_after_turn_is_injected_next_turn(tmp_path):
+def test_stale_notification_is_discarded_but_generic_injection_persists(tmp_path):
+    events = []
     client = RecordingClient([_done("first"), _done("second")])
     runtime = AgentRuntime(
         store=ConversationStore(tmp_path / "conversations"),
         registry=ToolRegistry(include_ask_user=False),
         llm_client_factory=lambda **kwargs: client,
+        event_handler=events.append,
     )
 
     asyncio.run(runtime.run_turn("one"))
     runtime.enqueue_notification(_notification(_decision_item()))
+    runtime.enqueue_injection(
+        "GENERIC CONTEXT",
+        metadata={"source": "custom"},
+        dedupe_ids=["custom-1"],
+    )
     asyncio.run(runtime.run_turn("two"))
 
     assert _injected_messages(client.requests[0]) == []
-    injected = _injected_messages(client.requests[1])
+    assert _injected_messages(client.requests[1]) == []
+    injected = [
+        message
+        for message in client.requests[1]
+        if message.get("source") == "custom"
+    ]
     assert len(injected) == 1
-    assert "完整的决策答复正文。" in injected[0]["content"]
+    assert injected[0]["content"] == "GENERIC CONTEXT"
+    injection_events = [event for event in events if event["type"] == "injection"]
+    assert len(injection_events) == 1
+    assert injection_events[0]["tokens"] == ["custom-1"]
+    assert injection_events[0]["count"] == 1
 
 
 def test_run_turn_injects_project_instructions_once(tmp_path):

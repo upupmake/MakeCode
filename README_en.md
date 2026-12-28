@@ -1071,6 +1071,7 @@ After a successful headless startup (single-turn `-p` or persistent mode, regard
     "configurable_paths": true,
     "skills_dirs_override": true,
     "notification_channel": "stream-json-notification-v1",
+    "injection_channel": "stream-json-injection-v1",
     "status_channel": "stream-json-status-v1",
     "skill_load_channel": "stream-json-skill-load-v1",
     "image_input_channel": "stream-json-image-input-v1",
@@ -1148,7 +1149,8 @@ MakeCode exposes a generic "inject context before the next model request" capabi
         "intent": "todo",
         "from": "agent:agt_789",
         "created_at": "2026-10-27T12:35:00Z",
-        "preview": "Short summary of the todo message."
+        "preview": "Short summary of the todo message.",
+        "text": "The complete todo message body."
       }
     ]
   }
@@ -1157,10 +1159,11 @@ MakeCode exposes a generic "inject context before the next model request" capabi
 
 - Capability detection: `system/init.capabilities.notification_channel` is `stream-json-notification-v1` when this control message is supported; clients can use it to decide whether to send notifications.
 - Injection timing: `AgentRuntime._agent_loop` drains the queue immediately before each `client.generate_stream` call. A running tool is never interrupted, and the model request after tool results sees the notification. No new turn starts and no extra `result` event is emitted.
-- `intent=decision` requires `text`, which is injected in full without truncation or summarization. `todo`/`fyi` inject only `preview`; the agent fetches full content through tools when needed. MakeCode recomputes `count`/`decisions` from the items it actually injects.
+- Every `intent` supports full `text`: `decision` requires `text`; `todo`/`fyi` use `text` when present and fall back to `preview` otherwise. Text is never truncated or replaced by a summary. MakeCode recomputes `count`/`decisions` from the items it actually injects.
 - All text is XML-escaped and placed in a controlled `<notification>` context, appended as a single `role: "user"` message with `notification`, `notification_id`, and `delivery_ids` metadata. It never modifies the system prompt or tool definitions.
-- The same `delivery_id` is injected at most once per turn; multiple notifications are merged into one model message. A notification arriving after the final model response stays queued for the next turn.
+- The same `delivery_id` is injected at most once per turn; multiple notifications are merged into one model message. Notifications are valid only for the turn in which they are enqueued: one arriving after the final model response is not injected into the next turn, but is discarded when the next `run_turn` starts so the client can redeliver it through the new turn prompt; generic `enqueue_injection` keeps its cross-turn semantics.
 - The queue is bounded; when full, the oldest pending injection is dropped with a warning. Invalid notifications are logged and ignored without failing the current turn.
+- Injection receipt: after injection context is actually appended and saved, an `injection` event is emitted before the model request with `tokens` (applied opaque dedupe tokens, flattened, deduplicated, and order-preserving) and `count` (number of applied injection records; generic injections without dedupe tokens also emit the event with `tokens: []` and `count > 0`). `system/init.capabilities.injection_channel` is `stream-json-injection-v1`.
 - In-process callers can inject arbitrary controlled context through the generic API `AgentRuntime.enqueue_injection(content, metadata=..., dedupe_ids=...)`; `enqueue_notification()` is the adapter for the structured notification payload above.
 
 Minimal integration example (a decision notification arrives inside the same turn; the next model request sees the full `<notification>` and the turn is not interrupted):
@@ -1217,7 +1220,7 @@ Output formats:
 
 - `text`: stdout starts with the `system/init` JSON line followed by the final assistant text; diagnostics go to stderr.
 - `json`: one `system/init` line followed by one `result` object per turn with `result`, `session_id`, `usage`, `compactions`, `is_error`, `permission_denials`, and `duration_ms`.
-- `stream-json`: newline-delimited `system/init`, optional `assistant_delta`, optional `reasoning_delta`, `assistant`, `usage` (per model request), `tool_use`, `tool_status` (tool start/end status), optional `tool_progress` (incremental tool output), `tool_result`, `heartbeat` (progress heartbeat), `task_update` (task snapshot), `compact`, `status` (status query response), and `result` events.
+- `stream-json`: newline-delimited `system/init`, optional `assistant_delta`, optional `reasoning_delta`, `assistant`, `usage` (per model request), `tool_use`, `tool_status` (tool start/end status), optional `tool_progress` (incremental tool output), `tool_result`, `heartbeat` (progress heartbeat), `task_update` (task snapshot), `injection` (context injection receipt), `compact`, `status` (status query response), and `result` events.
 
 New events (existing event shapes are unchanged):
 
@@ -1227,6 +1230,7 @@ New events (existing event shapes are unchanged):
 - `tool_progress`: incremental tool output during execution (for example `RunTerminalCommand` stdout/stderr) with `tool_use_id`, `name`, and `output_delta`. Emitted only with `--include-partial-messages`, alongside `assistant_delta`; `system/init.capabilities.tool_progress_channel` is `stream-json-tool-progress-v1`.
 - `heartbeat`: emitted only at genuine progress points (model stream chunks, model request completion, tool output, tool completion), throttled to once every 15 seconds and never driven by an idle timer, so a stuck tool cannot keep resetting external idle timeouts. Fields: `phase` (`model_stream`/`model_request`/`tool_progress`/`tool_completed`), `tool_name`, `elapsed_ms` (time since the turn started), and `busy`; `system/init.capabilities.heartbeat_channel` is `stream-json-heartbeat-v1`.
 - `task_update`: emitted after a task management tool (`CreateTasks`, `UpdateTasksContent`, `UpdateTasksStatus`, `UpdateTasksDependencies`, `DeleteAllTasks`) succeeds, with a full task snapshot in `tasks` as `[{task_id, subject, description, status, depend_on, is_runnable}]`; `description` is an empty string when unset and `is_runnable` indicates whether the task is currently runnable; `system/init.capabilities.task_update_channel` is `stream-json-task-update-v1`.
+- `injection`: emitted after injection context is actually appended and saved and before the next model request. Fields: `tokens` (applied opaque dedupe tokens, flattened, deduplicated, and order-preserving) and `count` (number of applied injection records; one notification control message or one generic `enqueue_injection` call counts as 1, and `count` remains greater than 0 when `tokens` is empty). It carries no metadata/notification semantics; `system/init.capabilities.injection_channel` is `stream-json-injection-v1`.
 - New events carry common fields: `seq` (runtime event sequence), `ts` (UTC ISO8601), and `turn_id` (current turn identifier). The `assistant` event payload and existing event fields remain unchanged.
 
 Before each turn, headless runs the same two-layer context compaction as the TUI and exposes it through `compact` events. The `json` format collects these events in `result.compactions`; `stream-json` also emits them live.
