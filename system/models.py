@@ -530,3 +530,10 @@ def get_current_model_config() -> ModelConfig | None:
     if _model_manager:
         return _model_manager.get_current_model()
     return None
+
+
+def get_current_message_format() -> str:
+    current_model = get_current_model_config()
+    if current_model is None:
+        return DEFAULT_MESSAGE_FORMAT
+    return normalize_message_format(current_model.message_format)

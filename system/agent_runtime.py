@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from prompts import get_orchestrator_system_prompt
@@ -64,6 +65,7 @@ from utils.skills import SKILL_LOADER, SkillInvocationError
 from utils.tool_aliases import resolve_tool_name
 from utils.tool_validation import (
     ToolArgumentValidationError,
+    format_tool_result_text,
     is_tool_error_output,
     parse_tool_arguments,
     validate_builtin_tool_arguments,
@@ -900,12 +902,13 @@ class AgentRuntime:
                             {"tool": tool_name, "reason": output}
                         )
                 self.messages.append(tool_result)
+                display_output = format_tool_result_text(output)
                 self._emit(
                     {
                         "type": "tool_result",
                         "tool_use_id": tool_id,
                         "name": tool_name,
-                        "content": output,
+                        "content": display_output,
                         "is_error": tool_error,
                     }
                 )
@@ -1162,6 +1165,12 @@ class AgentRuntime:
             )
             self._definitions = definitions
             self._handlers = self.registry.handlers(mcp_handlers)
+            view_image_handler = self._handlers.get("ViewImage")
+            if view_image_handler is not None:
+                self._handlers["ViewImage"] = partial(
+                    view_image_handler,
+                    conversation_root=self.store.active_root,
+                )
             if (
                 not (self.plan_mode or is_plan_mode())
                 and self.registry.is_tool_enabled("ManageLongTermMemory")

@@ -5118,11 +5118,11 @@ class ExtraToolsModal(ClosableModalScreen[dict[str, Any] | str]):
         enabled = self._values["enabled"]
         with VerticalScroll(id="extra-tools-dialog"):
             yield ModalHeader(
-                "额外工具\n折叠项显示名称和开关；展开后配置处理模型。变更立即生效。",
+                "额外工具\n折叠项显示名称和开关；展开后配置处理模型。图片工具按模型协议选用 UnderstandImage 或 ViewImage。变更立即生效。",
                 title_id="choice-title",
             )
             with Collapsible(
-                title=f"UnderstandImage · {'已启用' if enabled else '已关闭'}",
+                title=f"图片工具（UnderstandImage / ViewImage） · {'已启用' if enabled else '已关闭'}",
                 collapsed=True,
                 id="extra-tools-understand-image",
             ):
@@ -5165,7 +5165,7 @@ class ExtraToolsModal(ClosableModalScreen[dict[str, Any] | str]):
     def _refresh_enabled_ui(self) -> None:
         enabled = self._values["enabled"]
         self.query_one("#extra-tools-understand-image", Collapsible).title = (
-            f"UnderstandImage · {'已启用' if enabled else '已关闭'}"
+            f"图片工具（UnderstandImage / ViewImage） · {'已启用' if enabled else '已关闭'}"
         )
         self.query_one("#extra-tools-toggle", Button).label = (
             "关闭工具" if enabled else "启用工具"

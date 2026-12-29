@@ -27,7 +27,12 @@ from prompts import (
     get_summary_system_prompt,
     get_summary_user_prompt,
 )
-from utils.tool_validation import format_tool_content, normalize_tool_messages
+from utils.tool_validation import (
+    format_tool_content,
+    format_tool_result_text,
+    is_tool_result_content_blocks,
+    normalize_tool_messages,
+)
 from utils.vision import SUPPORTED_IMAGE_TYPES, image_data_uri, resolve_image_attachment
 
 _LLM_TIMEOUT = (10.0, 120.0, 120.0, 120.0)
@@ -470,11 +475,16 @@ class AsyncBaseLLMClient(ABC):
             output: Any,
         is_error: bool = False,
     ) -> dict:
+        content = (
+            copy.deepcopy(output)
+            if is_tool_result_content_blocks(output)
+            else format_tool_content(output)
+        )
         result: dict[str, Any] = {
             "role": "tool",
             "tool_call_id": tool_call_id,
             "name": tool_name,
-            "content": format_tool_content(output),
+            "content": content,
         }
         if is_error:
             result["is_error"] = True
@@ -743,14 +753,47 @@ def sanitize_openai_messages(
     conversation_root: Path | None = None,
     model: str | None = None,
 ) -> list[dict[str, Any]]:
-    sanitized = []
+    sanitized: list[dict[str, Any]] = []
+    pending_tool_images: list[tuple[str, dict[str, Any]]] = []
+
+    def flush_pending_tool_images() -> None:
+        if not pending_tool_images:
+            return
+        parts: list[dict[str, Any]] = []
+        for tool_name, block in pending_tool_images:
+            converted = _openai_image_block(block, conversation_root)
+            if converted is None:
+                continue
+            filename = block.get("filename") or block.get("attachment_id") or "image"
+            parts.append({
+                "type": "text",
+                "text": f"Image returned by tool {tool_name}: {filename}",
+            })
+            parts.append(converted)
+        pending_tool_images.clear()
+        if parts:
+            sanitized.append({"role": "user", "content": parts})
+
     for message in normalize_tool_messages(messages):
         role = message.get("role")
+        if role != "tool":
+            flush_pending_tool_images()
         clean_message: dict[str, Any] = {"role": role}
         if "content" in message:
             content = message.get("content")
             if role == "user" and isinstance(content, list):
                 content = _openai_content(content, conversation_root)
+            elif (
+                role == "tool"
+                and isinstance(content, list)
+                and is_tool_result_content_blocks(content)
+            ):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "image":
+                        pending_tool_images.append(
+                            (str(message.get("name") or ""), block)
+                        )
+                content = format_tool_result_text(content)
             else:
                 content = copy.deepcopy(content)
             if role == "assistant" and content is None:
@@ -773,6 +816,7 @@ def sanitize_openai_messages(
         if role == "tool":
             clean_message["tool_call_id"] = message.get("tool_call_id", "")
         sanitized.append(clean_message)
+    flush_pending_tool_images()
     return sanitized
 
 
@@ -1104,6 +1148,25 @@ def _anthropic_assistant_content(
     return blocks
 
 
+def _anthropic_tool_result_content(
+    content: Any,
+    conversation_root: Path | None,
+) -> Any:
+    if not is_tool_result_content_blocks(content):
+        return content if isinstance(content, str) else format_tool_content(content)
+    blocks: list[dict[str, Any]] = []
+    for block in content:
+        if block.get("type") == "text":
+            text = block.get("text", "")
+            if isinstance(text, str) and text:
+                blocks.append({"type": "text", "text": text})
+        elif block.get("type") == "image":
+            converted = _anthropic_image_block(block, conversation_root)
+            if converted is not None:
+                blocks.append(converted)
+    return blocks if blocks else ""
+
+
 def build_anthropic_request_messages(
     messages: list[dict[str, Any]],
     conversation_root: Path | None = None,
@@ -1131,7 +1194,10 @@ def build_anthropic_request_messages(
                 block = {
                     "type": "tool_result",
                     "tool_use_id": tool_message.get("tool_call_id", ""),
-                    "content": tool_message.get("content", ""),
+                    "content": _anthropic_tool_result_content(
+                        tool_message.get("content", ""),
+                        conversation_root,
+                    ),
                 }
                 if tool_message.get("is_error") is True:
                     block["is_error"] = True
@@ -1344,11 +1410,29 @@ def _openai_responses_assistant_items(
     return items
 
 
-def _openai_responses_tool_output(message: dict[str, Any]) -> dict[str, Any]:
+def _openai_responses_tool_output(
+    message: dict[str, Any],
+    conversation_root: Path | None = None,
+) -> dict[str, Any]:
+    content = message.get("content")
+    if isinstance(content, list) and is_tool_result_content_blocks(content):
+        blocks: list[dict[str, Any]] = []
+        for block in content:
+            if block.get("type") == "text":
+                text = block.get("text", "")
+                if isinstance(text, str) and text:
+                    blocks.append({"type": "input_text", "text": text})
+            elif block.get("type") == "image":
+                converted = _openai_responses_image_block(block, conversation_root)
+                if converted is not None:
+                    blocks.append(converted)
+        output: Any = blocks if blocks else ""
+    else:
+        output = format_tool_content(content)
     return {
         "type": "function_call_output",
         "call_id": message.get("tool_call_id") or message.get("call_id", ""),
-        "output": format_tool_content(message.get("content")),
+        "output": output,
     }
 
 
@@ -1366,7 +1450,9 @@ def build_openai_responses_request(
             if text:
                 system_parts.append(text)
         elif role == "tool":
-            request_items.append(_openai_responses_tool_output(message))
+            request_items.append(
+                _openai_responses_tool_output(message, conversation_root)
+            )
         elif role == "assistant":
             request_items.extend(_openai_responses_assistant_items(message, model))
         elif role == "user":

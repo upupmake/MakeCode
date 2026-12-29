@@ -29,6 +29,7 @@ from system.tool_render import (
 from system.tui_proxies import is_simple_mode, post_tui
 from system.tui_types import TuiRegion
 from utils import paths
+from utils.tool_validation import format_tool_result_text
 
 
 def render_current_workdir(label: str = "当前工作目录") -> None:
@@ -326,11 +327,15 @@ def _render_tool_round(messages: list[dict], assistant_index: int) -> None:
         if result_message is not None:
             result = result_message.get("content", result_message.get("output"))
             is_error = result_message.get("is_error") is True
+        display_result = format_tool_result_text(result)
         post_tui(
             TuiRegion.CONTENT,
             render_tool_result_block(
-                result,
-                status=tool_result_status(is_error=is_error, output=result)
+                display_result,
+                status=tool_result_status(
+                    is_error=is_error,
+                    output=display_result,
+                )
                 if result_message is not None
                 else "incomplete",
             ),

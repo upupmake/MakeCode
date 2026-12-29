@@ -81,6 +81,7 @@ files = [
     "tools/import_memory_jsonl.py",
     "tools/todo.py",
     "tools/understand_image.py",
+    "tools/view_image.py",
     "tools/verify_tree_sitter_offline.py",
 ]
 follow_imports = "silent"

@@ -1,3 +1,4 @@
+import copy
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -5,6 +6,8 @@ from typing import Any
 from openai import pydantic_function_tool
 from openai.types.chat import ChatCompletionFunctionToolParam
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+from utils.vision import image_placeholder_text
 
 
 class ToolArgumentsModel(BaseModel):
@@ -38,6 +41,37 @@ def format_tool_content(output: Any) -> str:
     if output is None:
         return ""
     return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+
+
+def is_tool_result_content_blocks(value: Any) -> bool:
+    """Whether a tool result carries native text/image content blocks."""
+    if not isinstance(value, list) or not value:
+        return False
+    has_image = False
+    for block in value:
+        if not isinstance(block, dict):
+            return False
+        block_type = block.get("type")
+        if block_type == "image":
+            has_image = True
+        elif block_type != "text":
+            return False
+    return has_image
+
+
+def format_tool_result_text(output: Any) -> str:
+    """Render a tool result for display/events while keeping structured blocks intact."""
+    if not is_tool_result_content_blocks(output):
+        return format_tool_content(output)
+    parts = []
+    for block in output:
+        if block.get("type") == "text":
+            text = block.get("text", "")
+            if isinstance(text, str) and text:
+                parts.append(text)
+        elif block.get("type") == "image":
+            parts.append(image_placeholder_text(block))
+    return "\n".join(parts)
 
 
 def normalize_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -76,7 +110,12 @@ def normalize_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, An
                 }
         elif role == "tool":
             pending.pop(message.get("tool_call_id") or "", None)
-            message = {**message, "content": format_tool_content(message.get("content"))}
+            content = message.get("content")
+            if is_tool_result_content_blocks(content):
+                content = copy.deepcopy(content)
+            else:
+                content = format_tool_content(content)
+            message = {**message, "content": content}
         normalized.append(message)
 
     normalized.extend(pending.values())

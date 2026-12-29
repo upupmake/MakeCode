@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 from system import cli as cli_module
@@ -66,7 +67,11 @@ from system.console_render import (
     render_tool_progress_tail,
     render_tool_result_block,
 )
-from system.models import get_current_model_config, get_model_manager
+from system.models import (
+    get_current_message_format,
+    get_current_model_config,
+    get_model_manager,
+)
 from system.stream_render import StreamRenderer
 from system.tool_progress import tool_progress_scope
 from system.tool_render import tool_result_status
@@ -95,6 +100,11 @@ from tools.understand_image import (
     UNDERSTAND_IMAGE_TOOL_MODELS,
     UNDERSTAND_IMAGE_TOOLS,
     UNDERSTAND_IMAGE_TOOLS_HANDLERS,
+)
+from tools.view_image import (
+    VIEW_IMAGE_TOOL_MODELS,
+    VIEW_IMAGE_TOOLS,
+    VIEW_IMAGE_TOOLS_HANDLERS,
 )
 from utils import paths
 from utils.common import (
@@ -157,6 +167,7 @@ from utils.tool_validation import (
     ToolArgumentsModel,
     ToolArgumentValidationError,
     build_tool_definitions,
+    format_tool_result_text,
     is_tool_error_output,
     merge_tool_model_registries,
     parse_tool_arguments,
@@ -232,7 +243,9 @@ def get_current_tools_definition(mcp_tools: list | None = None, llm_client=None)
 def _image_understanding_tools():
     if not is_understand_image_enabled():
         return []
-    return UNDERSTAND_IMAGE_TOOLS
+    if get_current_message_format() == "openai_chat":
+        return UNDERSTAND_IMAGE_TOOLS
+    return VIEW_IMAGE_TOOLS
 
 
 def _get_all_tools_definition(mcp_tools: list | None = None, llm_client=None):
@@ -268,6 +281,7 @@ BASE_SUPER_TOOL_MODELS = merge_tool_model_registries(
     TEAM_TOOL_MODELS,
     ASK_USER_TOOL_MODELS,
     UNDERSTAND_IMAGE_TOOL_MODELS,
+    VIEW_IMAGE_TOOL_MODELS,
 )
 
 BASE_SUPER_TOOLS_HANDLERS = {
@@ -278,6 +292,7 @@ BASE_SUPER_TOOLS_HANDLERS = {
     **TEAM_TOOLS_HANDLERS,
     **ASK_USER_TOOLS_HANDLERS,
     **UNDERSTAND_IMAGE_TOOLS_HANDLERS,
+    **VIEW_IMAGE_TOOLS_HANDLERS,
 }
 
 
@@ -470,6 +485,12 @@ async def _agent_loop_with_client(
         **mcp_handlers,
         "ManageLongTermMemory": _manage_long_term_memory, # 单独注册，因为只提供给 Agent 主循环使用，不暴露给技能调用
     }
+    view_image_handler = current_handlers.get("ViewImage")
+    if view_image_handler is not None and CONVERSATION_STORE.active_root is not None:
+        current_handlers["ViewImage"] = partial(
+            view_image_handler,
+            conversation_root=CONVERSATION_STORE.active_root,
+        )
     try:
         current_super_tools = get_current_tools_definition(mcp_tools, llm_client=llm_client)
     except RuntimeError as exc:
@@ -758,11 +779,15 @@ async def _agent_loop_with_client(
             if tool_error:
                 tool_result["is_error"] = True
             messages.append(tool_result)
+            display_output = format_tool_result_text(output)
             post_tui(
                 TuiRegion.CONTENT,
                 render_tool_result_block(
-                    output,
-                    status=tool_result_status(is_error=tool_error, output=output),
+                    display_output,
+                    status=tool_result_status(
+                        is_error=tool_error,
+                        output=display_output,
+                    ),
                 ),
             )
             post_tui(

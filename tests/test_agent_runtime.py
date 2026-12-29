@@ -1527,3 +1527,76 @@ def test_run_turn_heartbeat_is_throttled_by_default(tmp_path):
     asyncio.run(runtime.run_turn("hi"))
 
     assert [event["type"] for event in events] == ["text_delta", "assistant_done"]
+
+
+def test_run_turn_view_image_stores_native_blocks_and_emits_text_result(
+    tmp_path,
+    monkeypatch,
+):
+    from system.models import ModelConfig
+    from utils.llm_client import AsyncBaseLLMClient
+    from utils.vision import resolve_image_attachment
+
+    png = tmp_path / "shot.png"
+    png_bytes = b"\x89PNG\r\n\x1a\nimage"
+    png.write_bytes(png_bytes)
+    monkeypatch.setattr(
+        "tools.understand_image.safe_path",
+        lambda path, tool_name="": tmp_path / path,
+    )
+    monkeypatch.setattr("tools.view_image.is_understand_image_enabled", lambda: True)
+    monkeypatch.setattr(
+        "system.models.get_current_model_config",
+        lambda: ModelConfig(
+            "https://example.com",
+            "key",
+            "model",
+            message_format="openai_responses",
+        ),
+    )
+
+    class StructuredClient(RecordingClient):
+        def format_tool_result(self, tool_id, tool_name, output):
+            return AsyncBaseLLMClient.format_tool_result(
+                None,
+                tool_id,
+                tool_name,
+                output,
+            )
+
+    client = StructuredClient([
+        _tool_done(_call("call_1", "ViewImage", {"image_url": str(png)})),
+        _done("seen"),
+    ])
+    events = []
+    store = ConversationStore(tmp_path / "conversations")
+    runtime = AgentRuntime(
+        store=store,
+        registry=ToolRegistry(
+            include_ask_user=False,
+            include_understand_image=True,
+        ),
+        llm_client_factory=lambda **kwargs: client,
+        event_handler=events.append,
+    )
+
+    result = asyncio.run(runtime.run_turn("look at this"))
+
+    assert result.is_error is False
+    assert result.text == "seen"
+    tool_message = next(
+        message for message in result.messages if message.get("role") == "tool"
+    )
+    assert tool_message["name"] == "ViewImage"
+    assert tool_message["content"][0]["type"] == "text"
+    assert tool_message["content"][1]["type"] == "image"
+    assert tool_message["content"][1]["filename"] == "shot.png"
+    assert store.active_root is not None
+    assert resolve_image_attachment(store.active_root, tool_message["content"][1])[1] == png_bytes
+    tool_result_event = next(
+        event for event in events if event["type"] == "tool_result"
+    )
+    assert tool_result_event["content"] == (
+        "Loaded 1 image(s) for native inspection: shot.png\n"
+        "[图片：shot.png]"
+    )

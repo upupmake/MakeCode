@@ -404,6 +404,7 @@ def test_image_understanding_tools_are_hidden_when_disabled():
 
     with (
         patch.object(main_module, "is_understand_image_enabled", return_value=True),
+        patch.object(main_module, "get_current_message_format", return_value="openai_chat"),
         patch.object(main_module, "format_tools_for_current_model", side_effect=lambda tools: tools),
         patch.object(main_module.GLOBAL_MCP_MANAGER, "get_tools", return_value=[]),
         patch.object(main_module, "is_plan_mode", return_value=True),
@@ -596,10 +597,14 @@ def test_understand_image_default_and_explicit_disable_in_tool_sets(tmp_path, mo
         (tmp_path / "extra_tools.json").write_text(json.dumps(config), encoding="utf-8")
 
     assert is_understand_image_enabled() is enabled
-    assert bool(main_module._image_understanding_tools()) is enabled
-    registry = ToolRegistry(include_delegate_tasks=False)
-    assert ("UnderstandImage" in registry.tool_names([])) is enabled
-    assert ("UnderstandImage" in registry.handlers()) is enabled
+    with (
+        patch.object(main_module, "get_current_message_format", return_value="openai_chat"),
+        patch("system.tool_registry.get_current_message_format", return_value="openai_chat"),
+    ):
+        assert bool(main_module._image_understanding_tools()) is enabled
+        registry = ToolRegistry(include_delegate_tasks=False)
+        assert ("UnderstandImage" in registry.tool_names([])) is enabled
+        assert ("UnderstandImage" in registry.handlers()) is enabled
 
 
 @pytest.mark.anyio

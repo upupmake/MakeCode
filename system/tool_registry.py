@@ -5,12 +5,18 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, ClassVar, cast
 
+from system.models import get_current_message_format
 from tools.ask_user import ASK_USER_TOOL_MODELS, ASK_USER_TOOLS, ASK_USER_TOOLS_HANDLERS
 from tools.extra_tools import is_understand_image_enabled
 from tools.understand_image import (
     UNDERSTAND_IMAGE_TOOL_MODELS,
     UNDERSTAND_IMAGE_TOOLS,
     UNDERSTAND_IMAGE_TOOLS_HANDLERS,
+)
+from tools.view_image import (
+    VIEW_IMAGE_TOOL_MODELS,
+    VIEW_IMAGE_TOOLS,
+    VIEW_IMAGE_TOOLS_HANDLERS,
 )
 from utils.common import (
     COMMON_TOOL_MODELS,
@@ -61,6 +67,7 @@ class ToolRegistry:
         TEAM_TOOL_MODELS,
         ASK_USER_TOOL_MODELS,
         UNDERSTAND_IMAGE_TOOL_MODELS,
+        VIEW_IMAGE_TOOL_MODELS,
     )
 
     BASE_SUPER_TOOLS_HANDLERS: ClassVar[dict[str, Any]] = {
@@ -71,6 +78,7 @@ class ToolRegistry:
         **TEAM_TOOLS_HANDLERS,
         **ASK_USER_TOOLS_HANDLERS,
         **UNDERSTAND_IMAGE_TOOLS_HANDLERS,
+        **VIEW_IMAGE_TOOLS_HANDLERS,
     }
 
     def __init__(
@@ -236,7 +244,10 @@ class ToolRegistry:
             if self.include_understand_image is not None
             else is_understand_image_enabled()
         ):
-            tools.extend(UNDERSTAND_IMAGE_TOOLS)
+            if get_current_message_format() == "openai_chat":
+                tools.extend(UNDERSTAND_IMAGE_TOOLS)
+            else:
+                tools.extend(VIEW_IMAGE_TOOLS)
         return cast(list[dict[str, Any]], tools)
 
     def definitions(
