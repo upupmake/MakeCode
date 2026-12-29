@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -120,7 +121,7 @@ def test_tui_simple_shared_loop_view_image_preserves_blocks_and_renders_text(
     call = _tool_call(
         "call_v",
         "ViewImage",
-        '{"image_url":"' + str(png) + '"}',
+        json.dumps({"image_url": str(png)}, ensure_ascii=False),
     )
     committed, messages, store, post_tui = _run_main_loop(
         monkeypatch,
@@ -188,7 +189,10 @@ def test_tui_simple_shared_loop_understand_image_attaches_metadata(
     call = _tool_call(
         "call_u",
         "UnderstandImage",
-        '{"prompt":"主色是什么？","image_url":"' + str(png) + '"}',
+        json.dumps(
+            {"prompt": "主色是什么？", "image_url": str(png)},
+            ensure_ascii=False,
+        ),
     )
     committed, messages, store, post_tui = _run_main_loop(
         monkeypatch,
