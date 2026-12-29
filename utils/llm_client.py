@@ -813,7 +813,9 @@ def sanitize_openai_messages(
         if parts:
             sanitized.append({"role": "user", "content": parts})
 
-    for message in normalize_tool_messages(messages):
+    for message in _drop_view_image_tool_exchanges(
+        normalize_tool_messages(messages)
+    ):
         role = message.get("role")
         if role != "tool":
             flush_pending_tool_images()
@@ -1206,164 +1208,299 @@ def _anthropic_tool_result_content(
     return blocks if blocks else ""
 
 
-def _understand_image_input_text(tool_call: dict[str, Any]) -> str:
+def _tool_call_name(tool_call: dict[str, Any]) -> str:
+    function = tool_call.get("function")
+    if isinstance(function, dict):
+        return str(function.get("name") or "")
+    return str(tool_call.get("name") or "")
+
+
+def _tool_call_id(tool_call: dict[str, Any]) -> str:
+    return str(tool_call.get("id") or tool_call.get("call_id") or "")
+
+
+def _parse_tool_call_arguments(tool_call: dict[str, Any]) -> Any:
     function = tool_call.get("function")
     if isinstance(function, dict):
         raw_arguments = function.get("arguments", "")
     else:
         raw_arguments = tool_call.get("arguments", "")
-    parsed: Any = raw_arguments
+    if isinstance(raw_arguments, dict):
+        return raw_arguments
     if isinstance(raw_arguments, str):
         try:
-            parsed = json.loads(raw_arguments)
+            return json.loads(raw_arguments)
         except (TypeError, ValueError):
-            parsed = None
-    if isinstance(parsed, dict):
-        prompt = parsed.get("prompt")
-        image_url = parsed.get("image_url")
-        if isinstance(image_url, list):
-            images = ", ".join(str(item) for item in image_url if item is not None)
-        elif image_url is None:
-            images = ""
-        else:
-            images = str(image_url)
-        parts = []
-        if images:
-            parts.append(f"Image: {images}")
-        if isinstance(prompt, str) and prompt:
-            parts.append(f"Prompt: {prompt}")
-        if parts:
-            return "\n".join(parts)
-    return str(raw_arguments or "")
+            return None
+    return None
 
 
-def _replace_understand_image_tool_exchanges(
+def _understand_image_image_url(
+    tool_call: dict[str, Any],
+) -> str | list[str] | None:
+    parsed = _parse_tool_call_arguments(tool_call)
+    if not isinstance(parsed, dict):
+        return None
+    image_url = parsed.get("image_url")
+    if isinstance(image_url, str) and image_url.strip():
+        return image_url
+    if isinstance(image_url, list):
+        urls = [
+            item
+            for item in image_url
+            if isinstance(item, str) and item.strip()
+        ]
+        if urls:
+            return urls
+    return None
+
+
+def _view_image_arguments(image_url: str | list[str]) -> str:
+    return json.dumps(
+        {"image_url": image_url},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _view_image_tool_call(
+    tool_call: dict[str, Any],
+    image_url: str | list[str],
+) -> dict[str, Any]:
+    rewritten = copy.deepcopy(tool_call)
+    arguments = _view_image_arguments(image_url)
+    function = rewritten.get("function")
+    if isinstance(function, dict):
+        function["name"] = "ViewImage"
+        function["arguments"] = arguments
+    else:
+        rewritten["name"] = "ViewImage"
+        rewritten["arguments"] = arguments
+    return rewritten
+
+
+def _message_has_text(message: dict[str, Any]) -> bool:
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        return True
+    if isinstance(content, list) and any(
+        isinstance(block, dict)
+        and block.get("type") in {"text", "output_text"}
+        and block.get("text")
+        for block in content
+    ):
+        return True
+    content_blocks = message.get("content_blocks")
+    return isinstance(content_blocks, list) and any(
+        isinstance(block, dict)
+        and block.get("type") == "text"
+        and block.get("text")
+        for block in content_blocks
+    )
+
+
+def _convert_understand_image_tool_exchanges(
     messages: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Collapse historical UnderstandImage calls into user/assistant messages.
-
-    UnderstandImage is only exposed to openai_chat. When replaying history
-    under openai_responses or anthropic, replace its tool call input and tool
-    result with ordinary user/assistant messages so the target protocol never
-    receives a tool_use/function_call for an unavailable tool.
-    """
-    replaced: list[dict[str, Any]] = []
+    """Rewrite historical UnderstandImage calls to ViewImage for other protocols."""
+    converted: list[dict[str, Any]] = []
     index = 0
     while index < len(messages):
         message = messages[index]
         if message.get("role") != "assistant":
-            replaced.append(message)
+            converted.append(message)
             index += 1
             continue
 
         raw_tool_calls = message.get("tool_calls")
         if not isinstance(raw_tool_calls, list) or not raw_tool_calls:
             raw_tool_calls = _tool_calls_from_content_blocks(message)
-        understand_calls: list[dict[str, Any]] = []
-        other_calls: list[dict[str, Any]] = []
-        for tool_call in raw_tool_calls:
-            if not isinstance(tool_call, dict):
-                continue
-            function = tool_call.get("function")
-            name = (
-                function.get("name")
-                if isinstance(function, dict)
-                else tool_call.get("name")
-            )
-            if name == "UnderstandImage":
-                understand_calls.append(tool_call)
-            else:
-                other_calls.append(tool_call)
+        understand_calls = [
+            tool_call
+            for tool_call in raw_tool_calls
+            if isinstance(tool_call, dict)
+            and _tool_call_name(tool_call) == "UnderstandImage"
+        ]
         if not understand_calls:
-            replaced.append(message)
+            converted.append(message)
             index += 1
             continue
 
-        understand_ids = {
-            tool_call.get("id") or tool_call.get("call_id") or ""
-            for tool_call in understand_calls
-        }
-        result_by_id: dict[str, str] = {}
-        kept_tools: list[dict[str, Any]] = []
+        all_ids = {_tool_call_id(tool_call) for tool_call in understand_calls}
+        image_urls_by_id: dict[str, str | list[str]] = {}
+        for tool_call in understand_calls:
+            image_url = _understand_image_image_url(tool_call)
+            if image_url is not None:
+                image_urls_by_id[_tool_call_id(tool_call)] = image_url
+
+        new_message = copy.deepcopy(message)
+        if isinstance(message.get("tool_calls"), list):
+            new_calls = []
+            for tool_call in message["tool_calls"]:
+                if not isinstance(tool_call, dict):
+                    continue
+                if _tool_call_name(tool_call) == "UnderstandImage":
+                    call_id = _tool_call_id(tool_call)
+                    image_url = image_urls_by_id.get(call_id)
+                    if image_url is not None:
+                        new_calls.append(_view_image_tool_call(tool_call, image_url))
+                else:
+                    new_calls.append(copy.deepcopy(tool_call))
+            if new_calls:
+                new_message["tool_calls"] = new_calls
+            else:
+                new_message.pop("tool_calls", None)
+        if isinstance(message.get("content_blocks"), list):
+            new_blocks = []
+            for block in message["content_blocks"]:
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "tool_call"
+                    and block.get("name") == "UnderstandImage"
+                ):
+                    call_id = str(block.get("id") or block.get("call_id") or "")
+                    image_url = image_urls_by_id.get(call_id)
+                    if image_url is not None:
+                        new_block = copy.deepcopy(block)
+                        new_block["name"] = "ViewImage"
+                        new_block["arguments"] = _view_image_arguments(image_url)
+                        new_blocks.append(new_block)
+                else:
+                    new_blocks.append(copy.deepcopy(block))
+            if new_blocks:
+                new_message["content_blocks"] = new_blocks
+            else:
+                new_message.pop("content_blocks", None)
+        if (
+            image_urls_by_id
+            or new_message.get("tool_calls")
+            or new_message.get("content_blocks")
+            or _message_has_text(message)
+        ):
+            converted.append(new_message)
+
         scan = index + 1
         while scan < len(messages) and messages[scan].get("role") == "tool":
             tool_message = messages[scan]
-            tool_id = (
+            tool_id = str(
                 tool_message.get("tool_call_id")
                 or tool_message.get("call_id")
                 or ""
             )
-            if tool_id in understand_ids:
-                result_by_id[tool_id] = format_tool_result_text(
-                    tool_message.get("content", "")
-                )
-            else:
-                kept_tools.append(tool_message)
-            scan += 1
-
-        input_text = "\n\n".join(
-            text
-            for text in (
-                _understand_image_input_text(tool_call)
-                for tool_call in understand_calls
-            )
-            if text
-        )
-        result_text = "\n\n".join(
-            text
-            for text in (
-                result_by_id.get(
-                    tool_call.get("id") or tool_call.get("call_id") or "",
-                    "",
-                )
-                for tool_call in understand_calls
-            )
-            if text
-        )
-        synthetic_user = {"role": "user", "content": input_text}
-        synthetic_assistant = {"role": "assistant", "content": result_text}
-
-        if other_calls:
-            kept_message = dict(message)
-            kept_message["tool_calls"] = copy.deepcopy(other_calls)
-            content_blocks = message.get("content_blocks")
-            if isinstance(content_blocks, list):
-                kept_message["content_blocks"] = [
-                    block
-                    for block in content_blocks
-                    if not (
-                        isinstance(block, dict)
-                        and block.get("type") == "tool_call"
-                        and block.get("id") in understand_ids
+            if tool_id in all_ids:
+                image_url = image_urls_by_id.get(tool_id)
+                if image_url is not None:
+                    new_tool = copy.deepcopy(tool_message)
+                    new_tool["name"] = "ViewImage"
+                    metadata = tool_message.get("message_metadata")
+                    stored_blocks = (
+                        metadata.get("understand_image_blocks")
+                        if isinstance(metadata, dict)
+                        else None
                     )
-                ]
-            replaced.append(kept_message)
-            replaced.extend(kept_tools)
-            replaced.append(synthetic_user)
-            replaced.append(synthetic_assistant)
-        else:
-            assistant_text = ""
-            content = message.get("content")
-            if isinstance(content, str):
-                assistant_text = content
-            elif isinstance(content, list):
-                assistant_text = "".join(
-                    block.get("text", "")
-                    for block in content
-                    if isinstance(block, dict)
-                    and block.get("type") in {"text", "output_text"}
-                )
-            if not assistant_text:
-                assistant_text = _text_from_content_blocks(message)
-            if assistant_text:
-                synthetic_assistant["content"] = "\n\n".join(
-                    part for part in (assistant_text, result_text) if part
-                )
-            replaced.append(synthetic_user)
-            replaced.append(synthetic_assistant)
-            replaced.extend(kept_tools)
+                    image_blocks = (
+                        [
+                            copy.deepcopy(block)
+                            for block in stored_blocks
+                            if isinstance(block, dict)
+                            and block.get("type") == "image"
+                        ]
+                        if isinstance(stored_blocks, list)
+                        else []
+                    )
+                    new_tool["content"] = (
+                        image_blocks
+                        if image_blocks
+                        else format_tool_result_text(tool_message.get("content", ""))
+                    )
+                    new_metadata = new_tool.get("message_metadata")
+                    if isinstance(new_metadata, dict):
+                        new_metadata = dict(new_metadata)
+                        new_metadata.pop("understand_image_blocks", None)
+                        if new_metadata:
+                            new_tool["message_metadata"] = new_metadata
+                        else:
+                            new_tool.pop("message_metadata", None)
+                    converted.append(new_tool)
+            else:
+                converted.append(tool_message)
+            scan += 1
         index = scan
-    return replaced
+    return converted
+
+
+def _drop_view_image_tool_exchanges(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Drop historical ViewImage calls/results when projecting to openai_chat."""
+    projected: list[dict[str, Any]] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        if message.get("role") != "assistant":
+            projected.append(message)
+            index += 1
+            continue
+
+        raw_tool_calls = message.get("tool_calls")
+        if not isinstance(raw_tool_calls, list) or not raw_tool_calls:
+            raw_tool_calls = _tool_calls_from_content_blocks(message)
+        view_calls = [
+            tool_call
+            for tool_call in raw_tool_calls
+            if isinstance(tool_call, dict)
+            and _tool_call_name(tool_call) == "ViewImage"
+        ]
+        if not view_calls:
+            projected.append(message)
+            index += 1
+            continue
+
+        view_ids = {_tool_call_id(tool_call) for tool_call in view_calls}
+        new_message = copy.deepcopy(message)
+        if isinstance(message.get("tool_calls"), list):
+            new_calls = [
+                copy.deepcopy(tool_call)
+                for tool_call in message["tool_calls"]
+                if not (
+                    isinstance(tool_call, dict)
+                    and _tool_call_name(tool_call) == "ViewImage"
+                )
+            ]
+            if new_calls:
+                new_message["tool_calls"] = new_calls
+            else:
+                new_message.pop("tool_calls", None)
+        if isinstance(message.get("content_blocks"), list):
+            new_blocks = [
+                copy.deepcopy(block)
+                for block in message["content_blocks"]
+                if not (
+                    isinstance(block, dict)
+                    and block.get("type") == "tool_call"
+                    and block.get("name") == "ViewImage"
+                )
+            ]
+            if new_blocks:
+                new_message["content_blocks"] = new_blocks
+            else:
+                new_message.pop("content_blocks", None)
+        if new_message.get("tool_calls") or _message_has_text(message):
+            projected.append(new_message)
+
+        scan = index + 1
+        while scan < len(messages) and messages[scan].get("role") == "tool":
+            tool_message = messages[scan]
+            tool_id = str(
+                tool_message.get("tool_call_id")
+                or tool_message.get("call_id")
+                or ""
+            )
+            if tool_id not in view_ids:
+                projected.append(tool_message)
+            scan += 1
+        index = scan
+    return projected
 
 
 def build_anthropic_request_messages(
@@ -1371,7 +1508,7 @@ def build_anthropic_request_messages(
     conversation_root: Path | None = None,
     model: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    messages = _replace_understand_image_tool_exchanges(
+    messages = _convert_understand_image_tool_exchanges(
         normalize_tool_messages(messages)
     )
     system_parts = []
@@ -1645,7 +1782,7 @@ def build_openai_responses_request(
 ) -> tuple[str, list[dict[str, Any]]]:
     system_parts = []
     request_items = []
-    for message in _replace_understand_image_tool_exchanges(
+    for message in _convert_understand_image_tool_exchanges(
         normalize_tool_messages(messages)
     ):
         role = message.get("role")

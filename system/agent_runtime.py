@@ -895,6 +895,15 @@ class AgentRuntime:
                     output, tool_error = f"Error executing {tool_name}: {exc}.", True
                 flush_progress()
                 tool_result = client.format_tool_result(tool_id, tool_name, output)
+                image_blocks = getattr(output, "image_blocks", None)
+                if isinstance(image_blocks, list) and image_blocks:
+                    tool_result["message_metadata"] = {
+                        "understand_image_blocks": [
+                            dict(block)
+                            for block in image_blocks
+                            if isinstance(block, dict)
+                        ]
+                    }
                 if tool_error:
                     tool_result["is_error"] = True
                     if output.startswith("User Denied Execution"):
@@ -1165,12 +1174,13 @@ class AgentRuntime:
             )
             self._definitions = definitions
             self._handlers = self.registry.handlers(mcp_handlers)
-            view_image_handler = self._handlers.get("ViewImage")
-            if view_image_handler is not None:
-                self._handlers["ViewImage"] = partial(
-                    view_image_handler,
-                    conversation_root=self.store.active_root,
-                )
+            for image_tool_name in ("ViewImage", "UnderstandImage"):
+                image_tool_handler = self._handlers.get(image_tool_name)
+                if image_tool_handler is not None:
+                    self._handlers[image_tool_name] = partial(
+                        image_tool_handler,
+                        conversation_root=self.store.active_root,
+                    )
             if (
                 not (self.plan_mode or is_plan_mode())
                 and self.registry.is_tool_enabled("ManageLongTermMemory")

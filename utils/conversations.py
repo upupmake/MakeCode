@@ -44,6 +44,16 @@ def _copy_user_content(message: dict[str, Any]) -> Any:
     return content
 
 
+def _message_image_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
+    blocks = list(image_blocks_from_content(message.get("content")))
+    metadata = message.get("message_metadata")
+    if isinstance(metadata, dict):
+        blocks.extend(
+            image_blocks_from_content(metadata.get("understand_image_blocks"))
+        )
+    return blocks
+
+
 def _assistant_search_text(message: dict[str, Any]) -> str:
     content = message.get("content", "")
     if isinstance(content, list):
@@ -236,7 +246,7 @@ class ConversationStore:
             "sub_agent_history": SUB_AGENT_HISTORY_FILE,
             "sub_agent_runs": SUB_AGENT_RUNS_DIR,
         }
-        if any(image_blocks_from_content(message.get("content")) for message in messages):
+        if any(_message_image_blocks(message) for message in messages):
             artifacts["attachments"] = ATTACHMENTS_DIR
         data = {
             "schema_version": SCHEMA_VERSION,
@@ -419,7 +429,7 @@ class ConversationStore:
                 or any(not isinstance(tool_call, dict) for tool_call in tool_calls)
             ):
                 raise ValueError(f"Invalid conversation tool calls: {path}")
-            for block in image_blocks_from_content(message.get("content")):
+            for block in _message_image_blocks(message):
                 resolve_image_attachment(path.parent, block)
         if not isinstance(data.get("created_at"), str) or not isinstance(data.get("updated_at"), str):
             raise ValueError(f"Invalid conversation timestamps: {path}")
@@ -440,7 +450,7 @@ class ConversationStore:
             {**base_artifacts, "attachments": ATTACHMENTS_DIR},
         )
         image_present = any(
-            image_blocks_from_content(message.get("content"))
+            _message_image_blocks(message)
             for message in data["messages"]
         )
         if actual_artifacts not in allowed_artifacts or (

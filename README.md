@@ -451,13 +451,13 @@ MakeCode 支持智能体在不确定时主动向用户提问，而非盲目猜�
 MakeCode 将图像输入作为默认开启的配置项：通过 `/extra-tools` 的「图像输入」开关控制是否注入图片工具；开启时根据当前模型的 `message_format` 注入对应工具，关闭后不再注入任何图片工具。具体工具为：
 
 - **`ViewImage`（`openai_responses` / `anthropic`）**：主智能体主动读取本地路径或网络图片，图片作为原生图片内容块出现在工具结果中，主模型可以直接查看；图片会复制到会话 `attachments/`，后续轮次及 `--load` 恢复仍可访问。
-- **`UnderstandImage`（`openai_chat`）**：Chat Completions 的 `role=tool` 消息只支持文本，因此保持独立多模态理解请求，只把文本结果作为工具输出返回，不把图片写回主对话历史。
+- **`UnderstandImage`（`openai_chat`）**：Chat Completions 的 `role=tool` 消息只支持文本，因此保持独立多模态理解请求，只把文本结果作为工具输出返回；输入图片会保存为会话附件，供切换到其他协议时转换为 `ViewImage` 使用。
 
 #### 核心功能
 
 - **协议感知注入**：图像输入默认开启；`openai_chat` 注入 `UnderstandImage`，`openai_responses` / `anthropic` 注入 `ViewImage`；通过 `/extra-tools` 的「图像输入」开关关闭后不再注入这两个工具，子智能体默认不继承
 - **参数与限制**：`ViewImage` 使用 `image_url`（单个或本地路径 / `http(s)` URL 列表）；`UnderstandImage` 使用 `prompt` 和 `image_url`；均仅接受 gif / jpg/jpeg / png / webp，按图片内容识别类型；图片数量和大小按当前模型协议官方 API 图片限制校验
-- **三协议转换**：`openai_responses` 使用 `function_call_output.output` 的 `input_text` / `input_image` 数组；`anthropic` 使用 `tool_result.content` 的 `text` / `image` 块数组；跨协议投影到 `openai_chat` 时，`role=tool` 消息只保留文本占位符，图片投影到紧随工具结果后的 `user` 消息 `image_url` 中；历史中的 `UnderstandImage` 调用切到 `openai_responses` / `anthropic` 时会折叠为普通 `user` + `assistant` 消息，不再发送不可用的工具调用记录；以上投影均不修改本地历史
+- **三协议转换**：`openai_responses` 使用 `function_call_output.output` 的 `input_text` / `input_image` 数组；`anthropic` 使用 `tool_result.content` 的 `text` / `image` 块数组；历史中的 `UnderstandImage` 调用切到 `openai_responses` / `anthropic` 时会转换为 `ViewImage` 调用与图片结果（忽略原 `prompt` 和文本结果）；历史中的 `ViewImage` 调用投影到 `openai_chat` 时直接跳过；以上投影均不修改本地历史
 - **独立配置**：图像输入开关保存在配置目录的 `extra_tools.json` 中，格式为 `{"ImageInput": {"enabled": true}}`（兼容旧键 `UnderstandImage`）；图像理解的处理模型通过 `/extra-tools` 指定，未指定时回退到当前主模型
 
 #### 使用场景

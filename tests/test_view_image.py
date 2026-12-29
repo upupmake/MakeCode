@@ -308,28 +308,7 @@ def test_tool_result_images_project_to_all_three_protocols(tmp_path):
     )
 
     chat = sanitize_openai_messages(history, conversation_root=tmp_path)
-    assert chat[2] == {
-        "role": "tool",
-        "tool_call_id": "call_1",
-        "name": "ViewImage",
-        "content": (
-            "Loaded 1 image(s) for native inspection: shot.png\n"
-            "[图片：shot.png]"
-        ),
-    }
-    assert chat[3] == {
-        "role": "user",
-        "content": [
-            {
-                "type": "text",
-                "text": "Image returned by tool ViewImage: shot.png",
-            },
-            {
-                "type": "image_url",
-                "image_url": {"url": expected_data_uri},
-            },
-        ],
-    }
+    assert chat == [{"role": "user", "content": "look"}]
 
     _, responses = build_openai_responses_request(history, conversation_root=tmp_path)
     TypeAdapter(list[ResponseInputItemParam]).validate_python(responses)
@@ -400,20 +379,20 @@ def test_chat_projection_places_all_tool_images_after_contiguous_tool_results(tm
             "role": "assistant",
             "content": None,
             "tool_calls": [
-                {"id": "c1", "type": "function", "function": {"name": "ViewImage", "arguments": "{}"}},
-                {"id": "c2", "type": "function", "function": {"name": "ViewImage", "arguments": "{}"}},
+                {"id": "c1", "type": "function", "function": {"name": "OtherImageTool", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "OtherImageTool", "arguments": "{}"}},
             ],
         },
         {
             "role": "tool",
             "tool_call_id": "c1",
-            "name": "ViewImage",
+            "name": "OtherImageTool",
             "content": [{"type": "text", "text": "one"}, first_block],
         },
         {
             "role": "tool",
             "tool_call_id": "c2",
-            "name": "ViewImage",
+            "name": "OtherImageTool",
             "content": [{"type": "text", "text": "two"}, second_block],
         },
         {"role": "user", "content": "next"},

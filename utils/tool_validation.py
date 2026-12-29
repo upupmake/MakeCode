@@ -40,7 +40,7 @@ def is_tool_error_output(output: Any) -> bool:
 def format_tool_content(output: Any) -> str:
     if output is None:
         return ""
-    return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+    return str(output) if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
 
 
 def is_tool_result_content_blocks(value: Any) -> bool:

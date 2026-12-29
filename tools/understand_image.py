@@ -3,8 +3,9 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 from pydantic import Field, field_validator
@@ -25,9 +26,29 @@ from utils.vision import (
     SUPPORTED_IMAGE_TYPES,
     image_input_limits,
     image_media_type_from_bytes,
+    store_image_bytes_attachment,
 )
 
 _HTTP_TIMEOUT_SECONDS = 30
+_IMAGE_EXTENSIONS = {
+    "image/gif": "gif",
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
+
+
+class UnderstandImageResult(str):
+    image_blocks: list[dict[str, str]]
+
+    def __new__(
+        cls,
+        text: str,
+        image_blocks: list[dict[str, str]],
+    ) -> UnderstandImageResult:
+        instance = super().__new__(cls, text)
+        instance.image_blocks = image_blocks
+        return instance
 
 
 class UnderstandImage(ToolArgumentsModel):
@@ -50,7 +71,7 @@ class UnderstandImage(ToolArgumentsModel):
     - Sends the prompt and all listed images in one extra request using the configured image-understanding model
     - Image count and size follow the configured model protocol's official API limits
     - If an image fails to load, returns its 1-based position, path or URL, and error; no vision request is sent
-    - Returns only the model's text answer; does not persist the images into conversation history
+    - Returns only the model's text answer; input images are saved as conversation attachments for cross-protocol ViewImage conversion
     """
 
     prompt: str = Field(
@@ -191,7 +212,22 @@ def _vision_user_message(prompt: str, images: list[tuple[bytes, str]]) -> dict[s
     }
 
 
-async def understand_image(prompt: str, image_url: str | list[str], **kwargs) -> str:
+def _image_filename(image_url: str, media_type: str) -> str:
+    parsed = urlparse(image_url)
+    source_path = parsed.path if parsed.scheme in {"http", "https"} else image_url
+    filename = Path(unquote(source_path)).name
+    if filename:
+        return filename
+    return f"image.{_IMAGE_EXTENSIONS.get(media_type, 'png')}"
+
+
+async def understand_image(
+    prompt: str,
+    image_url: str | list[str],
+    *,
+    conversation_root: Path | None = None,
+    **kwargs,
+) -> str:
     try:
         validated = UnderstandImage.model_validate({"prompt": prompt, "image_url": image_url})
         prompt = validated.prompt
@@ -223,6 +259,26 @@ async def understand_image(prompt: str, image_url: str | list[str], **kwargs) ->
         log_error_traceback("UnderstandImage load", exc)
         return f"Error: {exc}"
 
+    image_blocks: list[dict[str, str]] = []
+    if conversation_root is not None:
+        try:
+            image_blocks = [
+                store_image_bytes_attachment(
+                    conversation_root,
+                    data,
+                    _image_filename(url, media_type),
+                    media_type,
+                )
+                for url, (data, media_type) in zip(
+                    image_urls,
+                    images,
+                    strict=True,
+                )
+            ]
+        except Exception as exc:
+            log_error_traceback("UnderstandImage store", exc)
+            return f"Error: {exc}"
+
     client = create_image_understanding_llm_client()
     if client is None:
         return "Error: No model configured. Please use /models to configure a model first."
@@ -248,7 +304,7 @@ async def understand_image(prompt: str, image_url: str | list[str], **kwargs) ->
         text = (result.text or "").strip()
         if not text:
             return "Error: Image understanding model returned empty text"
-        return text
+        return UnderstandImageResult(text, image_blocks) if image_blocks else text
     except Exception as exc:
         log_error_traceback("UnderstandImage execution", exc)
         return f"Error: {exc}"

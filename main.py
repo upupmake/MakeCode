@@ -485,12 +485,16 @@ async def _agent_loop_with_client(
         **mcp_handlers,
         "ManageLongTermMemory": _manage_long_term_memory, # 单独注册，因为只提供给 Agent 主循环使用，不暴露给技能调用
     }
-    view_image_handler = current_handlers.get("ViewImage")
-    if view_image_handler is not None and CONVERSATION_STORE.active_root is not None:
-        current_handlers["ViewImage"] = partial(
-            view_image_handler,
-            conversation_root=CONVERSATION_STORE.active_root,
-        )
+    for image_tool_name in ("ViewImage", "UnderstandImage"):
+        image_tool_handler = current_handlers.get(image_tool_name)
+        if (
+            image_tool_handler is not None
+            and CONVERSATION_STORE.active_root is not None
+        ):
+            current_handlers[image_tool_name] = partial(
+                image_tool_handler,
+                conversation_root=CONVERSATION_STORE.active_root,
+            )
     try:
         current_super_tools = get_current_tools_definition(mcp_tools, llm_client=llm_client)
     except RuntimeError as exc:
@@ -776,6 +780,15 @@ async def _agent_loop_with_client(
                 tool_name,
                 output,
             )
+            image_blocks = getattr(output, "image_blocks", None)
+            if isinstance(image_blocks, list) and image_blocks:
+                tool_result["message_metadata"] = {
+                    "understand_image_blocks": [
+                        dict(block)
+                        for block in image_blocks
+                        if isinstance(block, dict)
+                    ]
+                }
             if tool_error:
                 tool_result["is_error"] = True
             messages.append(tool_result)

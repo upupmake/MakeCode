@@ -17,7 +17,11 @@ from tools.extra_tools import (
     is_understand_image_enabled,
     set_understand_image_config,
 )
-from tools.understand_image import UnderstandImage, load_image_for_understanding
+from tools.understand_image import (
+    UnderstandImage,
+    UnderstandImageResult,
+    load_image_for_understanding,
+)
 from tools.understand_image import understand_image as understand_image_handler
 from utils.llm_client import (
     build_anthropic_request_messages,
@@ -25,7 +29,11 @@ from utils.llm_client import (
     create_image_understanding_llm_client,
     sanitize_openai_messages,
 )
-from utils.vision import image_media_type_from_bytes
+from utils.vision import (
+    image_media_type_from_bytes,
+    resolve_image_attachment,
+    store_image_bytes_attachment,
+)
 
 MIN_PNG = (
     b"\x89PNG\r\n\x1a\n"
@@ -727,6 +735,12 @@ async def test_extra_tools_enter_on_choose_model_opens_picker():
 def test_understand_image_history_projects_to_user_and_assistant_for_other_protocols(
     tmp_path,
 ):
+    image_block = store_image_bytes_attachment(
+        tmp_path,
+        MIN_PNG,
+        "red.png",
+        "image/png",
+    )
     history = [
         {"role": "user", "content": "看看这张图"},
         {
@@ -766,6 +780,9 @@ def test_understand_image_history_projects_to_user_and_assistant_for_other_proto
             "tool_call_id": "call_u",
             "name": "UnderstandImage",
             "content": "红色",
+            "message_metadata": {
+                "understand_image_blocks": [image_block],
+            },
         },
         {
             "role": "assistant",
@@ -778,7 +795,6 @@ def test_understand_image_history_projects_to_user_and_assistant_for_other_proto
         {"role": "user", "content": "继续"},
     ]
     original = copy.deepcopy(history)
-    expected_input = "Image: /workspace/red.png\nPrompt: 主色是什么？"
 
     chat = sanitize_openai_messages(history, tmp_path)
     assert chat[1]["tool_calls"][0]["function"]["name"] == "UnderstandImage"
@@ -786,49 +802,104 @@ def test_understand_image_history_projects_to_user_and_assistant_for_other_proto
     assert chat[2]["content"] == "红色"
 
     _, responses = build_openai_responses_request(history, tmp_path)
-    assert not any(
-        item.get("name") == "UnderstandImage"
+    assert {
+        "type": "function_call",
+        "call_id": "call_u",
+        "name": "ViewImage",
+        "arguments": '{"image_url":"/workspace/red.png"}',
+    } in responses
+    output = next(
+        item
         for item in responses
-        if item.get("type") == "function_call"
-    )
-    assert not any(
-        item.get("type") == "function_call_output"
+        if item.get("type") == "function_call_output"
         and item.get("call_id") == "call_u"
-        for item in responses
-    )
-    assert {
-        "role": "user",
-        "content": expected_input,
-    } in responses
-    assert {
-        "type": "message",
-        "role": "assistant",
-        "content": "红色",
-    } in responses
+    )["output"]
+    assert [block["type"] for block in output] == ["input_image"]
+    assert output[0]["image_url"].startswith("data:image/png;base64,")
 
     _, anthropic = build_anthropic_request_messages(history, tmp_path)
-    assert all(
-        not (
-            isinstance(block, dict)
-            and block.get("type") in {"tool_use", "tool_result"}
-            and (
-                block.get("name") == "UnderstandImage"
-                or block.get("tool_use_id") == "call_u"
-            )
-        )
+    tool_use = next(
+        block
         for message in anthropic
-        for block in (
-            message.get("content", [])
-            if isinstance(message.get("content"), list)
-            else []
-        )
+        if message.get("role") == "assistant"
+        and isinstance(message.get("content"), list)
+        for block in message["content"]
+        if isinstance(block, dict) and block.get("type") == "tool_use"
     )
-    assert {
-        "role": "user",
-        "content": [{"type": "text", "text": expected_input}],
-    } in anthropic
-    assert {
-        "role": "assistant",
-        "content": [{"type": "text", "text": "红色"}],
-    } in anthropic
+    assert tool_use == {
+        "type": "tool_use",
+        "id": "call_u",
+        "name": "ViewImage",
+        "input": {"image_url": "/workspace/red.png"},
+    }
+    tool_result = next(
+        block
+        for message in anthropic
+        if message.get("role") == "user"
+        and isinstance(message.get("content"), list)
+        for block in message["content"]
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    )
+    assert tool_result["tool_use_id"] == "call_u"
+    assert [block["type"] for block in tool_result["content"]] == ["image"]
+    assert tool_result["content"][0]["source"]["media_type"] == "image/png"
     assert history == original
+
+
+@pytest.mark.anyio
+async def test_understand_image_persists_input_images_for_conversion(
+    tmp_path,
+    png_file,
+):
+    conversation_root = tmp_path / "conversation"
+    client = FakeVisionClient("红色")
+    with (
+        patch.object(understand_image, "is_understand_image_enabled", return_value=True),
+        patch.object(
+            understand_image,
+            "create_image_understanding_llm_client",
+            return_value=client,
+        ),
+        patch.object(understand_image, "close_async_llm_client", return_value=None),
+        patch.object(understand_image, "post_tui"),
+    ):
+        output = await understand_image_handler(
+            "What is this?",
+            str(png_file),
+            conversation_root=conversation_root,
+        )
+
+    assert output == "红色"
+    assert isinstance(output, UnderstandImageResult)
+    assert len(output.image_blocks) == 1
+    block = output.image_blocks[0]
+    assert block["type"] == "image"
+    record, data = resolve_image_attachment(conversation_root, block)
+    assert record["media_type"] == "image/png"
+    assert data == MIN_PNG
+
+
+def test_conversation_store_accepts_understand_image_metadata(tmp_path):
+    from utils.conversations import ConversationStore
+
+    store = ConversationStore(tmp_path / "conversations")
+    store.create()
+    root = store.active_root
+    assert root is not None
+    block = store_image_bytes_attachment(root, MIN_PNG, "red.png", "image/png")
+    store.save_messages([
+        {
+            "role": "tool",
+            "tool_call_id": "call_u",
+            "name": "UnderstandImage",
+            "content": "红色",
+            "message_metadata": {
+                "understand_image_blocks": [block],
+            },
+        }
+    ])
+
+    snapshot = store.load(store.active_path)
+    assert snapshot.messages[0]["message_metadata"]["understand_image_blocks"] == [
+        block
+    ]
