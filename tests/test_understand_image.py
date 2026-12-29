@@ -479,8 +479,8 @@ def test_extra_tools_persists_understand_image_config(tmp_path, monkeypatch):
         assert get_understand_image_model_display_text() == models[1].get_display_text()
 
     saved = json.loads((tmp_path / "extra_tools.json").read_text(encoding="utf-8"))
-    assert saved["UnderstandImage"]["enabled"] is True
-    assert saved["UnderstandImage"]["model"]["model_id"] == "vision"
+    assert saved["ImageInput"]["enabled"] is True
+    assert saved["ImageInput"]["model"]["model_id"] == "vision"
     assert "image_understanding" not in json.loads((tmp_path / "model_config.json").read_text(encoding="utf-8"))
 
     with patch("tools.extra_tools.get_model_manager", return_value=manager):
@@ -512,8 +512,8 @@ def test_extra_tools_migrates_legacy_model_config(tmp_path, monkeypatch, enabled
 
     assert is_understand_image_enabled() is enabled
     saved = json.loads((tmp_path / "extra_tools.json").read_text(encoding="utf-8"))
-    assert saved["UnderstandImage"]["enabled"] is enabled
-    assert saved["UnderstandImage"]["model"]["model_id"] == "vision"
+    assert saved["ImageInput"]["enabled"] is enabled
+    assert saved["ImageInput"]["model"]["model_id"] == "vision"
     model_config = json.loads((tmp_path / "model_config.json").read_text(encoding="utf-8"))
     assert "image_understanding" not in model_config
 
@@ -595,6 +595,9 @@ def test_extra_tools_config_rolls_back_when_save_fails(tmp_path, monkeypatch):
     ({}, True),
     ({"UnderstandImage": {"model": None}}, True),
     ({"UnderstandImage": {"enabled": False, "model": None}}, False),
+    ({"ImageInput": {"model": None}}, True),
+    ({"ImageInput": {"enabled": False, "model": None}}, False),
+    ({"ImageInput": {"enabled": True}, "UnderstandImage": {"enabled": False}}, True),
 ])
 def test_understand_image_default_and_explicit_disable_in_tool_sets(tmp_path, monkeypatch, config, enabled):
     import main as main_module
@@ -650,7 +653,7 @@ async def test_extra_tools_toggle_enables_immediately(tmp_path, monkeypatch):
 
     assert is_understand_image_enabled() is True
     saved = json.loads((tmp_path / "extra_tools.json").read_text(encoding="utf-8"))
-    assert saved["UnderstandImage"]["enabled"] is True
+    assert saved["ImageInput"]["enabled"] is True
     assert modal._values["enabled"] is True
 
 

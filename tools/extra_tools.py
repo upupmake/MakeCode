@@ -12,8 +12,9 @@ from typing import Any
 from system.models import ModelConfig, ModelKey, get_model_manager
 from utils import paths
 
-UNDERSTAND_IMAGE_TOOL_ID = "UnderstandImage"
 IMAGE_INPUT_CONFIG_ID = "ImageInput"
+LEGACY_UNDERSTAND_IMAGE_TOOL_ID = "UnderstandImage"
+UNDERSTAND_IMAGE_TOOL_ID = IMAGE_INPUT_CONFIG_ID
 DEFAULT_UNDERSTAND_IMAGE_ENABLED = True
 
 
@@ -22,7 +23,7 @@ def extra_tools_config_file() -> Path:
 
 
 def _empty_config() -> dict[str, Any]:
-    return {UNDERSTAND_IMAGE_TOOL_ID: _normalize_tool_config({})}
+    return {IMAGE_INPUT_CONFIG_ID: _normalize_tool_config({})}
 
 
 def _normalize_tool_config(raw: Any) -> dict[str, Any]:
@@ -48,11 +49,11 @@ def _load_raw() -> dict[str, Any]:
         return _empty_config()
     if not isinstance(data, dict):
         return _empty_config()
-    raw_tool = data.get(UNDERSTAND_IMAGE_TOOL_ID)
+    raw_tool = data.get(IMAGE_INPUT_CONFIG_ID)
     if raw_tool is None:
-        raw_tool = data.get(IMAGE_INPUT_CONFIG_ID)
+        raw_tool = data.get(LEGACY_UNDERSTAND_IMAGE_TOOL_ID)
     return {
-        UNDERSTAND_IMAGE_TOOL_ID: _normalize_tool_config(raw_tool),
+        IMAGE_INPUT_CONFIG_ID: _normalize_tool_config(raw_tool),
     }
 
 
@@ -113,7 +114,7 @@ def _migrate_from_model_config() -> dict[str, Any] | None:
     legacy = _legacy_image_understanding_from_model_config()
     if legacy is None:
         return None
-    payload = {UNDERSTAND_IMAGE_TOOL_ID: legacy}
+    payload = {IMAGE_INPUT_CONFIG_ID: legacy}
     if not _save_raw(payload):
         return payload
     _strip_legacy_image_understanding()
@@ -147,11 +148,11 @@ def _save_raw(payload: dict[str, Any]) -> bool:
 
 
 def is_understand_image_enabled() -> bool:
-    return _load_raw()[UNDERSTAND_IMAGE_TOOL_ID]["enabled"] is True
+    return _load_raw()[IMAGE_INPUT_CONFIG_ID]["enabled"] is True
 
 
 def get_understand_image_model_key() -> ModelKey | None:
-    return ModelConfig.key_from_dict(_load_raw()[UNDERSTAND_IMAGE_TOOL_ID].get("model"))
+    return ModelConfig.key_from_dict(_load_raw()[IMAGE_INPUT_CONFIG_ID].get("model"))
 
 
 def get_understand_image_model() -> ModelConfig | None:
@@ -168,8 +169,8 @@ def get_understand_image_model_display_text() -> str:
 
 def set_understand_image_enabled(enabled: bool) -> bool:
     payload = _load_raw()
-    payload[UNDERSTAND_IMAGE_TOOL_ID] = {
-        **payload[UNDERSTAND_IMAGE_TOOL_ID],
+    payload[IMAGE_INPUT_CONFIG_ID] = {
+        **payload[IMAGE_INPUT_CONFIG_ID],
         "enabled": bool(enabled),
     }
     return _save_raw(payload)
@@ -185,7 +186,7 @@ def set_understand_image_config(enabled: bool, key: ModelKey | None = None) -> b
         if model is None:
             return False
     payload = _load_raw()
-    payload[UNDERSTAND_IMAGE_TOOL_ID] = {
+    payload[IMAGE_INPUT_CONFIG_ID] = {
         "enabled": bool(enabled),
         "model": model.to_identity_dict() if model else None,
     }
