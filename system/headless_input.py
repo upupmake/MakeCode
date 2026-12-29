@@ -204,37 +204,35 @@ class StreamJsonInputLoop:
                 requested_turn_id = None
             if self.replay_user_messages and self.writer is not None:
                 self.writer.write_user_message(raw_message)
+            start_cancel_listener()
             self._begin_active_turn(requested_turn_id)
             try:
-                start_cancel_listener()
-                try:
-                    if self.stop_event is not None and self.stop_event.is_set():
-                        return exit_code
-                    if skill_name is None:
-                        result = await self._run_turn(
+                if self.stop_event is not None and self.stop_event.is_set():
+                    return exit_code
+                if skill_name is None:
+                    result = await self._run_turn_in_task(
+                        query,
+                        images=image_blocks,
+                        turn_id=requested_turn_id,
+                    )
+                else:
+                    try:
+                        result = await self._run_turn_in_task(
                             query,
+                            skill_name=skill_name,
                             images=image_blocks,
                             turn_id=requested_turn_id,
                         )
-                    else:
-                        try:
-                            result = await self._run_turn(
-                                query,
-                                skill_name=skill_name,
-                                images=image_blocks,
-                                turn_id=requested_turn_id,
-                            )
-                        except SkillInvocationError:
-                            result = await self._run_turn(
-                                f"The skill '{skill_name}' was not loaded successfully."
-                                f"\n\n{query}",
-                                images=image_blocks,
-                                turn_id=requested_turn_id,
-                            )
-                finally:
-                    stop_cancel_listener()
+                    except SkillInvocationError:
+                        result = await self._run_turn_in_task(
+                            f"The skill '{skill_name}' was not loaded successfully."
+                            f"\n\n{query}",
+                            images=image_blocks,
+                            turn_id=requested_turn_id,
+                        )
             finally:
                 self._end_active_turn()
+                stop_cancel_listener()
             if getattr(result, "turn_id", None) is None and requested_turn_id is not None:
                 result.turn_id = requested_turn_id
             turn_exit_code = self._emit_result(result)
@@ -257,6 +255,39 @@ class StreamJsonInputLoop:
         if turn_id is not None:
             kwargs["turn_id"] = turn_id
         return await self.runtime.run_turn(query, **kwargs)
+
+    def _session_id(self) -> str:
+        if self.writer is not None:
+            return self.writer.session_id
+        store = getattr(self.runtime, "store", None)
+        return getattr(store, "active_id", None) or ""
+
+    async def _run_turn_in_task(
+        self,
+        query: str,
+        *,
+        skill_name: str | None = None,
+        images: list[dict[str, Any]] | None = None,
+        turn_id: str | None = None,
+    ) -> TurnResult:
+        task = asyncio.create_task(
+            self._run_turn(
+                query,
+                skill_name=skill_name,
+                images=images,
+                turn_id=turn_id,
+            )
+        )
+        try:
+            return await task
+        except asyncio.CancelledError:
+            return TurnResult(
+                text="",
+                session_id=self._session_id(),
+                messages=[],
+                cancelled=True,
+                turn_id=turn_id,
+            )
 
     def _begin_active_turn(self, requested_turn_id: str | None) -> None:
         with self._turn_state_lock:
@@ -376,6 +407,14 @@ class StreamJsonInputLoop:
             self.ask_channel.cancel_pending_ask()
             return
 
+        if not cancel_current_response():
+            self._emit_interrupt_ack(
+                request_id=request_id,
+                status="skipped",
+                scope="none",
+                reason="no_active_turn",
+            )
+            return
         self._emit_interrupt_ack(
             request_id=request_id,
             status="accepted",
@@ -383,7 +422,6 @@ class StreamJsonInputLoop:
             reason="active_turn",
             turn_id=current_turn_id,
         )
-        cancel_current_response()
 
     def _store_user_images(
         self,

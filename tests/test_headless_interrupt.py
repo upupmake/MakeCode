@@ -133,6 +133,18 @@ class _BlockingClient:
         }
 
 
+class _CancelAwareEmptyClient(_BlockingClient):
+    def __init__(self):
+        super().__init__(threading.Event())
+
+    async def generate_stream(self, messages, tools):
+        self._started.set()
+        while not stream_cancel.is_cancelled():
+            await asyncio.sleep(0.005)
+        return
+        yield
+
+
 class _DoneClient:
     def __init__(self, text: str):
         self._text = text
@@ -680,3 +692,132 @@ def test_stream_json_writer_and_parser_echo_optional_turn_id():
     )
     assert kind == "error"
     assert "turn_id" in message
+
+
+def test_stream_input_early_interrupt_before_model_event_cancels_and_keeps_loop_alive(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(runtime_module, "get_memory_pre_recall", lambda: False)
+    monkeypatch.setattr(
+        runtime_module.tasks_module,
+        "activate_conversation",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        runtime_module.teams_module,
+        "activate_conversation",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        runtime_module.SKILL_LOADER,
+        "refresh_workspace",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(runtime_module.paths, "workdir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "system.models.get_current_model_config",
+        lambda: ModelConfig(
+            "https://example.com",
+            "key",
+            "model",
+            message_format="openai_chat",
+        ),
+    )
+    monkeypatch.setattr(
+        runtime_module.GLOBAL_MCP_MANAGER,
+        "get_registry_snapshot",
+        lambda: ([], {}),
+    )
+
+    async def scenario():
+        stdin = _BlockingStdin()
+        monkeypatch.setattr(sys, "stdin", stdin)
+        stream = StringIO()
+        store = ConversationStore(tmp_path / "conversations")
+        store.create()
+        session_id = store.active_id
+        clients = [_CancelAwareEmptyClient(), _DoneClient("recovered")]
+        runtime = AgentRuntime(
+            store=store,
+            registry=ToolRegistry(
+                include_ask_user=False,
+                include_delegate_tasks=False,
+                include_understand_image=False,
+            ),
+            llm_client_factory=lambda **kwargs: clients.pop(0),
+            headless=True,
+        )
+        writer = StreamJsonWriter(stream, session_id=session_id)
+        input_loop = StreamJsonInputLoop(runtime, writer)
+        run_task = asyncio.create_task(input_loop.run())
+
+        stdin.feed({"type": "user", "content": "early"})
+        deadline = asyncio.get_running_loop().time() + 2
+        while not runtime.is_turn_active():
+            if asyncio.get_running_loop().time() >= deadline:
+                raise AssertionError("turn did not become active")
+            await asyncio.sleep(0.001)
+        # Cancel immediately without waiting for any model stream event.
+        stdin.feed(
+            {
+                "type": "control",
+                "action": "interrupt",
+                "request_id": "req-early",
+            }
+        )
+        payloads = await _wait_for_payload_count(
+            stream,
+            lambda payload: payload.get("type") == "control_ack",
+            1,
+        )
+        ack = next(
+            payload for payload in payloads
+            if payload.get("type") == "control_ack"
+        )
+        assert ack["status"] == "accepted"
+        assert ack["scope"] == "turn"
+        assert ack["request_id"] == "req-early"
+        results = await _wait_for_results(stream, 1)
+        assert results[0]["subtype"] == "cancelled"
+        assert results[0]["is_error"] is False
+
+        stdin.feed({"type": "user", "content": "after"})
+        results = await _wait_for_results(stream, 2)
+        assert results[1]["subtype"] == "success"
+        assert results[1]["result"] == "recovered"
+
+        stdin.close()
+        return await asyncio.wait_for(run_task, timeout=3)
+
+    exit_code = asyncio.run(scenario())
+    stream_cancel.reset_cancel()
+    assert exit_code == 0
+
+
+def test_agent_loop_treats_cancelled_empty_stream_as_cancelled():
+    class EmptyClient:
+        async def generate_stream(self, messages, tools):
+            if False:
+                yield {}
+
+    runtime = AgentRuntime(
+        registry=ToolRegistry(
+            include_ask_user=False,
+            include_delegate_tasks=False,
+            include_understand_image=False,
+        )
+    )
+
+    async def scenario():
+        stream_cancel.start_cancel_listener()
+        try:
+            assert stream_cancel.cancel_current_response() is True
+            return await runtime._agent_loop(EmptyClient(), [])
+        finally:
+            stream_cancel.stop_cancel_listener()
+            stream_cancel.reset_cancel()
+
+    text, cancelled = asyncio.run(scenario())
+    assert text == ""
+    assert cancelled is True

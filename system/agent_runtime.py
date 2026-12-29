@@ -840,7 +840,7 @@ class AgentRuntime:
                     self._maybe_emit_heartbeat("model_request")
                     break
             if raw_message is None:
-                return response_text, False
+                return response_text, is_cancelled()
             client.append_assistant_message(self.messages, raw_message)
             self._emit(
                 {
