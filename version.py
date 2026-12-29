@@ -1,4 +1,4 @@
-CURRENT_VERSION = "6.21.12"
+CURRENT_VERSION = "6.21.13"
 
 UPDATE_BASE_URL = "https://starvpn.forwardforever.top"
 # 兼容旧调用方；更新地址已切换到 UPDATE_BASE_URL。
