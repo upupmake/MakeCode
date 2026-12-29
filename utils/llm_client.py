@@ -1206,12 +1206,174 @@ def _anthropic_tool_result_content(
     return blocks if blocks else ""
 
 
+def _understand_image_input_text(tool_call: dict[str, Any]) -> str:
+    function = tool_call.get("function")
+    if isinstance(function, dict):
+        raw_arguments = function.get("arguments", "")
+    else:
+        raw_arguments = tool_call.get("arguments", "")
+    parsed: Any = raw_arguments
+    if isinstance(raw_arguments, str):
+        try:
+            parsed = json.loads(raw_arguments)
+        except (TypeError, ValueError):
+            parsed = None
+    if isinstance(parsed, dict):
+        prompt = parsed.get("prompt")
+        image_url = parsed.get("image_url")
+        if isinstance(image_url, list):
+            images = ", ".join(str(item) for item in image_url if item is not None)
+        elif image_url is None:
+            images = ""
+        else:
+            images = str(image_url)
+        parts = []
+        if images:
+            parts.append(f"Image: {images}")
+        if isinstance(prompt, str) and prompt:
+            parts.append(f"Prompt: {prompt}")
+        if parts:
+            return "\n".join(parts)
+    return str(raw_arguments or "")
+
+
+def _replace_understand_image_tool_exchanges(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collapse historical UnderstandImage calls into user/assistant messages.
+
+    UnderstandImage is only exposed to openai_chat. When replaying history
+    under openai_responses or anthropic, replace its tool call input and tool
+    result with ordinary user/assistant messages so the target protocol never
+    receives a tool_use/function_call for an unavailable tool.
+    """
+    replaced: list[dict[str, Any]] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        if message.get("role") != "assistant":
+            replaced.append(message)
+            index += 1
+            continue
+
+        raw_tool_calls = message.get("tool_calls")
+        if not isinstance(raw_tool_calls, list) or not raw_tool_calls:
+            raw_tool_calls = _tool_calls_from_content_blocks(message)
+        understand_calls: list[dict[str, Any]] = []
+        other_calls: list[dict[str, Any]] = []
+        for tool_call in raw_tool_calls:
+            if not isinstance(tool_call, dict):
+                continue
+            function = tool_call.get("function")
+            name = (
+                function.get("name")
+                if isinstance(function, dict)
+                else tool_call.get("name")
+            )
+            if name == "UnderstandImage":
+                understand_calls.append(tool_call)
+            else:
+                other_calls.append(tool_call)
+        if not understand_calls:
+            replaced.append(message)
+            index += 1
+            continue
+
+        understand_ids = {
+            tool_call.get("id") or tool_call.get("call_id") or ""
+            for tool_call in understand_calls
+        }
+        result_by_id: dict[str, str] = {}
+        kept_tools: list[dict[str, Any]] = []
+        scan = index + 1
+        while scan < len(messages) and messages[scan].get("role") == "tool":
+            tool_message = messages[scan]
+            tool_id = (
+                tool_message.get("tool_call_id")
+                or tool_message.get("call_id")
+                or ""
+            )
+            if tool_id in understand_ids:
+                result_by_id[tool_id] = format_tool_result_text(
+                    tool_message.get("content", "")
+                )
+            else:
+                kept_tools.append(tool_message)
+            scan += 1
+
+        input_text = "\n\n".join(
+            text
+            for text in (
+                _understand_image_input_text(tool_call)
+                for tool_call in understand_calls
+            )
+            if text
+        )
+        result_text = "\n\n".join(
+            text
+            for text in (
+                result_by_id.get(
+                    tool_call.get("id") or tool_call.get("call_id") or "",
+                    "",
+                )
+                for tool_call in understand_calls
+            )
+            if text
+        )
+        synthetic_user = {"role": "user", "content": input_text}
+        synthetic_assistant = {"role": "assistant", "content": result_text}
+
+        if other_calls:
+            kept_message = dict(message)
+            kept_message["tool_calls"] = copy.deepcopy(other_calls)
+            content_blocks = message.get("content_blocks")
+            if isinstance(content_blocks, list):
+                kept_message["content_blocks"] = [
+                    block
+                    for block in content_blocks
+                    if not (
+                        isinstance(block, dict)
+                        and block.get("type") == "tool_call"
+                        and block.get("id") in understand_ids
+                    )
+                ]
+            replaced.append(kept_message)
+            replaced.extend(kept_tools)
+            replaced.append(synthetic_user)
+            replaced.append(synthetic_assistant)
+        else:
+            assistant_text = ""
+            content = message.get("content")
+            if isinstance(content, str):
+                assistant_text = content
+            elif isinstance(content, list):
+                assistant_text = "".join(
+                    block.get("text", "")
+                    for block in content
+                    if isinstance(block, dict)
+                    and block.get("type") in {"text", "output_text"}
+                )
+            if not assistant_text:
+                assistant_text = _text_from_content_blocks(message)
+            if assistant_text:
+                synthetic_assistant["content"] = "\n\n".join(
+                    part for part in (assistant_text, result_text) if part
+                )
+            replaced.append(synthetic_user)
+            replaced.append(synthetic_assistant)
+            replaced.extend(kept_tools)
+        index = scan
+    return replaced
+
+
 def build_anthropic_request_messages(
     messages: list[dict[str, Any]],
     conversation_root: Path | None = None,
     model: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    messages = normalize_tool_messages(messages)
+    messages = _replace_understand_image_tool_exchanges(
+        normalize_tool_messages(messages)
+    )
     system_parts = []
     request_messages = []
     index = 0
@@ -1483,7 +1645,9 @@ def build_openai_responses_request(
 ) -> tuple[str, list[dict[str, Any]]]:
     system_parts = []
     request_items = []
-    for message in normalize_tool_messages(messages):
+    for message in _replace_understand_image_tool_exchanges(
+        normalize_tool_messages(messages)
+    ):
         role = message.get("role")
         if role == "system":
             text = _content_text(message.get("content"))

@@ -1,4 +1,5 @@
 import base64
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -721,3 +722,113 @@ async def test_extra_tools_enter_on_choose_model_opens_picker():
     assert isinstance(app.result, dict)
     assert app.result.get("__action") == "choose_model"
     assert app.result.get("enabled") is False
+
+
+def test_understand_image_history_projects_to_user_and_assistant_for_other_protocols(
+    tmp_path,
+):
+    history = [
+        {"role": "user", "content": "看看这张图"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_u",
+                    "type": "function",
+                    "function": {
+                        "name": "UnderstandImage",
+                        "arguments": json.dumps({
+                            "prompt": "主色是什么？",
+                            "image_url": "/workspace/red.png",
+                        }, ensure_ascii=False),
+                    },
+                }
+            ],
+            "content_blocks": [
+                {
+                    "type": "tool_call",
+                    "id": "call_u",
+                    "name": "UnderstandImage",
+                    "arguments": json.dumps({
+                        "prompt": "主色是什么？",
+                        "image_url": "/workspace/red.png",
+                    }, ensure_ascii=False),
+                }
+            ],
+            "message_metadata": {
+                "source_format": "openai_chat",
+                "source_model": "test-model",
+            },
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_u",
+            "name": "UnderstandImage",
+            "content": "红色",
+        },
+        {
+            "role": "assistant",
+            "content": "图片主要是红色。",
+            "message_metadata": {
+                "source_format": "openai_chat",
+                "source_model": "test-model",
+            },
+        },
+        {"role": "user", "content": "继续"},
+    ]
+    original = copy.deepcopy(history)
+    expected_input = "Image: /workspace/red.png\nPrompt: 主色是什么？"
+
+    chat = sanitize_openai_messages(history, tmp_path)
+    assert chat[1]["tool_calls"][0]["function"]["name"] == "UnderstandImage"
+    assert chat[2]["role"] == "tool"
+    assert chat[2]["content"] == "红色"
+
+    _, responses = build_openai_responses_request(history, tmp_path)
+    assert not any(
+        item.get("name") == "UnderstandImage"
+        for item in responses
+        if item.get("type") == "function_call"
+    )
+    assert not any(
+        item.get("type") == "function_call_output"
+        and item.get("call_id") == "call_u"
+        for item in responses
+    )
+    assert {
+        "role": "user",
+        "content": expected_input,
+    } in responses
+    assert {
+        "type": "message",
+        "role": "assistant",
+        "content": "红色",
+    } in responses
+
+    _, anthropic = build_anthropic_request_messages(history, tmp_path)
+    assert all(
+        not (
+            isinstance(block, dict)
+            and block.get("type") in {"tool_use", "tool_result"}
+            and (
+                block.get("name") == "UnderstandImage"
+                or block.get("tool_use_id") == "call_u"
+            )
+        )
+        for message in anthropic
+        for block in (
+            message.get("content", [])
+            if isinstance(message.get("content"), list)
+            else []
+        )
+    )
+    assert {
+        "role": "user",
+        "content": [{"type": "text", "text": expected_input}],
+    } in anthropic
+    assert {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "红色"}],
+    } in anthropic
+    assert history == original
