@@ -29,7 +29,11 @@ from utils.tool_validation import (
     is_tool_result_content_blocks,
     normalize_tool_messages,
 )
-from utils.vision import resolve_image_attachment, store_image_bytes_attachment
+from utils.vision import (
+    MAX_PROTOCOL_IMAGE_COUNT,
+    resolve_image_attachment,
+    store_image_bytes_attachment,
+)
 
 MIN_PNG = (
     b"\x89PNG\r\n\x1a\n"
@@ -59,9 +63,9 @@ def test_view_image_accepts_single_or_bounded_image_list():
 
     with pytest.raises(ValueError, match="at least 1"):
         ViewImage.model_validate({"image_url": []})
-    with pytest.raises(ValueError, match="at most 4"):
+    with pytest.raises(ValueError, match=f"at most {MAX_PROTOCOL_IMAGE_COUNT}"):
         ViewImage.model_validate({
-            "image_url": ["1.png", "2.png", "3.png", "4.png", "5.png"],
+            "image_url": [f"{index}.png" for index in range(MAX_PROTOCOL_IMAGE_COUNT + 1)],
         })
     with pytest.raises(ValueError, match=r"Image 2.*must not be empty"):
         ViewImage.model_validate({"image_url": ["one.png", "   "]})
@@ -191,6 +195,21 @@ def test_view_image_tool_surface_respects_disabled_extra_tools(monkeypatch):
     assert "ViewImage" not in names
     assert "UnderstandImage" not in names
     assert "ViewImage" not in registry.tool_names([])
+
+
+@pytest.mark.anyio
+async def test_view_image_applies_anthropic_image_count_limit(tmp_path):
+    conversation_root = tmp_path / "conversation"
+    with (
+        patch.object(view_image, "is_understand_image_enabled", return_value=True),
+        patch.object(view_image, "get_current_message_format", return_value="anthropic"),
+    ):
+        output = await view_image_handler(
+            [f"{index}.png" for index in range(101)],
+            conversation_root=conversation_root,
+        )
+
+    assert output == "Error: image_url supports at most 100 images"
 
 
 @pytest.mark.parametrize(("message_format", "formatter", "expected", "absent"), [

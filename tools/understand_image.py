@@ -10,19 +10,23 @@ import httpx
 from pydantic import Field, field_validator
 
 from init import log_error_traceback
+from system.models import get_current_message_format, normalize_message_format
 from system.tui_proxies import post_tui
 from system.tui_types import TuiRegion
-from tools.extra_tools import is_understand_image_enabled
+from tools.extra_tools import get_understand_image_model, is_understand_image_enabled
 from utils.common import safe_path
 from utils.llm_client import (
     close_async_llm_client,
     create_image_understanding_llm_client,
 )
 from utils.tool_validation import ToolArgumentsModel, build_tool_definitions
-from utils.vision import SUPPORTED_IMAGE_TYPES, image_media_type_from_bytes
+from utils.vision import (
+    MAX_PROTOCOL_IMAGE_COUNT,
+    SUPPORTED_IMAGE_TYPES,
+    image_input_limits,
+    image_media_type_from_bytes,
+)
 
-_MAX_IMAGE_BYTES = 10 * 1024 * 1024
-_MAX_IMAGE_COUNT = 4
 _HTTP_TIMEOUT_SECONDS = 30
 
 
@@ -41,9 +45,10 @@ class UnderstandImage(ToolArgumentsModel):
     - FileRead cannot inspect binary image content
 
     BEHAVIOR:
-    - Accepts one local path or http(s) URL, or a non-empty list of up to 4 paths/URLs; list order is preserved
+    - Accepts one local path or http(s) URL, or a non-empty list of paths/URLs; list order is preserved
     - The extra request can see only the images listed in image_url, not omitted images from the conversation
     - Sends the prompt and all listed images in one extra request using the configured image-understanding model
+    - Image count and size follow the configured model protocol's official API limits
     - If an image fails to load, returns its 1-based position, path or URL, and error; no vision request is sent
     - Returns only the model's text answer; does not persist the images into conversation history
     """
@@ -55,11 +60,11 @@ class UnderstandImage(ToolArgumentsModel):
     )
     image_url: str | Annotated[
         list[Annotated[str, Field(min_length=1)]],
-        Field(min_length=1, max_length=_MAX_IMAGE_COUNT),
+        Field(min_length=1, max_length=MAX_PROTOCOL_IMAGE_COUNT),
     ] = Field(
         ...,
         description=(
-            "A single local image path or http(s) URL, or a non-empty list of up to 4 such paths/URLs. "
+            "A single local image path or http(s) URL, or a non-empty list of such paths/URLs. "
             "Use a list to analyze or compare multiple images in one request; list order is preserved. "
             "Supported types: gif, jpg/jpeg, png, webp. "
             "Do not include an image that is already visible in a user message."
@@ -72,30 +77,42 @@ class UnderstandImage(ToolArgumentsModel):
         image_urls = [value] if isinstance(value, str) else value
         if not image_urls:
             raise ValueError("image_url must contain at least one image path or URL")
-        if len(image_urls) > _MAX_IMAGE_COUNT:
-            raise ValueError(f"image_url supports at most {_MAX_IMAGE_COUNT} images")
+        if len(image_urls) > MAX_PROTOCOL_IMAGE_COUNT:
+            raise ValueError(
+                f"image_url supports at most {MAX_PROTOCOL_IMAGE_COUNT} images"
+            )
         for index, image_url in enumerate(image_urls, start=1):
             if not image_url.strip():
                 raise ValueError(f"Image {index} ({image_url!r}): image_url must not be empty")
         return value
 
 
-def _load_local_image(image_url: str) -> tuple[bytes, str]:
+def _image_understanding_limits() -> tuple[int, int, int]:
+    model = get_understand_image_model()
+    message_format = (
+        normalize_message_format(model.message_format)
+        if model is not None
+        else get_current_message_format()
+    )
+    return image_input_limits(message_format)
+
+
+def _load_local_image(image_url: str, max_image_bytes: int) -> tuple[bytes, str]:
     path = safe_path(image_url, "UnderstandImage")
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Image file not found: {image_url}")
     data = path.read_bytes()
     if not data:
         raise ValueError("Image data is empty")
-    if len(data) > _MAX_IMAGE_BYTES:
-        raise ValueError(f"Image exceeds {_MAX_IMAGE_BYTES} bytes")
+    if len(data) > max_image_bytes:
+        raise ValueError(f"Image exceeds {max_image_bytes} bytes")
     media_type = image_media_type_from_bytes(data)
     if media_type not in SUPPORTED_IMAGE_TYPES:
         raise ValueError(f"Unsupported image type: {path.name}")
     return data, media_type
 
 
-async def _load_remote_image(image_url: str) -> tuple[bytes, str]:
+async def _load_remote_image(image_url: str, max_image_bytes: int) -> tuple[bytes, str]:
     parsed = urlparse(image_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("image_url must be a local path or an http(s) URL")
@@ -108,8 +125,8 @@ async def _load_remote_image(image_url: str) -> tuple[bytes, str]:
                 if not chunk:
                     continue
                 total += len(chunk)
-                if total > _MAX_IMAGE_BYTES:
-                    raise ValueError(f"Image exceeds {_MAX_IMAGE_BYTES} bytes")
+                if total > max_image_bytes:
+                    raise ValueError(f"Image exceeds {max_image_bytes} bytes")
                 chunks.append(chunk)
     data = b"".join(chunks)
     if not data:
@@ -120,18 +137,37 @@ async def _load_remote_image(image_url: str) -> tuple[bytes, str]:
     return data, media_type
 
 
-async def load_image_for_understanding(image_url: str) -> tuple[bytes, str]:
+async def load_image_for_understanding(
+    image_url: str,
+    *,
+    max_image_bytes: int | None = None,
+) -> tuple[bytes, str]:
+    if max_image_bytes is None:
+        _, max_image_bytes, _ = image_input_limits(get_current_message_format())
     parsed = urlparse(image_url)
     if parsed.scheme in {"http", "https"}:
-        return await _load_remote_image(image_url)
-    return _load_local_image(image_url)
+        return await _load_remote_image(image_url, max_image_bytes)
+    return _load_local_image(image_url, max_image_bytes)
 
 
-async def _load_images_for_understanding(image_urls: list[str]) -> list[tuple[bytes, str]]:
+async def _load_images_for_understanding(
+    image_urls: list[str],
+    *,
+    max_image_bytes: int,
+    max_total_bytes: int,
+) -> list[tuple[bytes, str]]:
     images = []
+    total_bytes = 0
     for index, image_url in enumerate(image_urls, start=1):
         try:
-            images.append(await load_image_for_understanding(image_url))
+            image = await load_image_for_understanding(
+                image_url,
+                max_image_bytes=max_image_bytes,
+            )
+            total_bytes += len(image[0])
+            if total_bytes > max_total_bytes:
+                raise ValueError(f"Total image size exceeds {max_total_bytes} bytes")
+            images.append(image)
         except ValueError as exc:
             raise ValueError(f"Image {index} ({image_url!r}): {exc}") from exc
         except Exception as exc:
@@ -166,13 +202,21 @@ async def understand_image(prompt: str, image_url: str | list[str], **kwargs) ->
     if not is_understand_image_enabled():
         return "Error: Image input is disabled. Enable it in /extra-tools first."
 
+    image_urls = (
+        [validated.image_url]
+        if isinstance(validated.image_url, str)
+        else validated.image_url
+    )
+    max_count, max_image_bytes, max_total_bytes = _image_understanding_limits()
+    if len(image_urls) > max_count:
+        return f"Error: image_url supports at most {max_count} images"
+
     try:
-        image_urls = (
-            [validated.image_url]
-            if isinstance(validated.image_url, str)
-            else validated.image_url
+        images = await _load_images_for_understanding(
+            image_urls,
+            max_image_bytes=max_image_bytes,
+            max_total_bytes=max_total_bytes,
         )
-        images = await _load_images_for_understanding(image_urls)
     except ValueError as exc:
         return f"Error: {exc}"
     except Exception as exc:

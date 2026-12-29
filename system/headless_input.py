@@ -14,6 +14,7 @@ from typing import Any
 
 from system.agent_runtime import AgentRuntime, TurnResult
 from system.headless_ask import AskUserChannel
+from system.models import get_current_message_format
 from system.output_sinks import StreamJsonWriter
 from system.stream_cancel import (
     cancel_current_response,
@@ -24,17 +25,19 @@ from utils import paths
 from utils.skills import SkillInvocationError
 from utils.vision import (
     SUPPORTED_IMAGE_TYPES,
+    image_input_limits,
     image_media_type_from_bytes,
     store_image_bytes_attachment,
 )
 
 _EOF = object()
-_MAX_IMAGE_COUNT = 4
-_MAX_IMAGE_BYTES = 10 * 1024 * 1024
-_MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
 
 
-def _load_stream_image(block: dict[str, Any], index: int) -> dict[str, Any]:
+def _load_stream_image(
+    block: dict[str, Any],
+    index: int,
+    max_image_bytes: int,
+) -> dict[str, Any]:
     raw_path = block.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError(f"第 {index} 张图片缺少有效的 path。")
@@ -55,17 +58,17 @@ def _load_stream_image(block: dict[str, Any], index: int) -> dict[str, Any]:
         raise ValueError(f"第 {index} 张图片无法读取: {raw_path}") from exc
     if size <= 0:
         raise ValueError(f"第 {index} 张图片文件为空: {raw_path}")
-    if size > _MAX_IMAGE_BYTES:
+    if size > max_image_bytes:
         raise ValueError(
-            f"第 {index} 张图片超过单图上限 {_MAX_IMAGE_BYTES} 字节: {raw_path}"
+            f"第 {index} 张图片超过单图上限 {max_image_bytes} 字节: {raw_path}"
         )
     try:
         data = resolved.read_bytes()
     except OSError as exc:
         raise ValueError(f"第 {index} 张图片无法读取: {raw_path}") from exc
-    if len(data) > _MAX_IMAGE_BYTES:
+    if len(data) > max_image_bytes:
         raise ValueError(
-            f"第 {index} 张图片超过单图上限 {_MAX_IMAGE_BYTES} 字节: {raw_path}"
+            f"第 {index} 张图片超过单图上限 {max_image_bytes} 字节: {raw_path}"
         )
     actual_media_type = image_media_type_from_bytes(data)
     if actual_media_type not in SUPPORTED_IMAGE_TYPES:
@@ -122,6 +125,9 @@ def _parse_user_content(message: dict[str, Any]) -> tuple[str, list[dict[str, An
     text_parts: list[str] = []
     images: list[dict[str, Any]] = []
     total_bytes = 0
+    max_count, max_image_bytes, max_total_bytes = image_input_limits(
+        get_current_message_format()
+    )
     for block in content:
         if not isinstance(block, dict):
             continue
@@ -131,13 +137,13 @@ def _parse_user_content(message: dict[str, Any]) -> tuple[str, list[dict[str, An
             if isinstance(text, str) and text:
                 text_parts.append(text)
         elif block_type == "image":
-            if len(images) >= _MAX_IMAGE_COUNT:
-                raise ValueError(f"单条消息最多支持 {_MAX_IMAGE_COUNT} 张图片。")
-            image = _load_stream_image(block, len(images) + 1)
+            if len(images) >= max_count:
+                raise ValueError(f"单条消息最多支持 {max_count} 张图片。")
+            image = _load_stream_image(block, len(images) + 1, max_image_bytes)
             total_bytes += len(image["data"])
-            if total_bytes > _MAX_TOTAL_IMAGE_BYTES:
+            if total_bytes > max_total_bytes:
                 raise ValueError(
-                    f"单条消息图片总大小超过上限 {_MAX_TOTAL_IMAGE_BYTES} 字节。"
+                    f"单条消息图片总大小超过上限 {max_total_bytes} 字节。"
                 )
             images.append(image)
     return "\n".join(text_parts).strip(), images

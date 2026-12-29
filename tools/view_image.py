@@ -10,12 +10,16 @@ from urllib.parse import unquote, urlparse
 from pydantic import Field, field_validator
 
 from init import log_error_traceback
+from system.models import get_current_message_format
 from tools.extra_tools import is_understand_image_enabled
 from tools.understand_image import load_image_for_understanding
 from utils.tool_validation import ToolArgumentsModel, build_tool_definitions
-from utils.vision import store_image_bytes_attachment
+from utils.vision import (
+    MAX_PROTOCOL_IMAGE_COUNT,
+    image_input_limits,
+    store_image_bytes_attachment,
+)
 
-_MAX_IMAGE_COUNT = 4
 _IMAGE_EXTENSIONS = {
     "image/gif": "gif",
     "image/jpeg": "jpg",
@@ -38,20 +42,20 @@ class ViewImage(ToolArgumentsModel):
     - FileRead cannot inspect binary image content
 
     BEHAVIOR:
-    - Accepts one local path or http(s) URL, or a non-empty list of up to 4 paths/URLs; list order is preserved
+    - Accepts one local path or http(s) URL, or a non-empty list of paths/URLs; list order is preserved
     - Returns the images as native image content in this tool result, so the current model can see them directly
     - Stores images as conversation attachments so follow-up turns can still see them in history
-    - Supported types: gif, jpg/jpeg, png, webp; each image must be at most 10 MiB
+    - Supported types: gif, jpg/jpeg, png, webp; image count and size follow the current model protocol's official API limits
     - If an image fails to load, returns its 1-based position, path or URL, and error; no images are added
     """
 
     image_url: str | Annotated[
         list[Annotated[str, Field(min_length=1)]],
-        Field(min_length=1, max_length=_MAX_IMAGE_COUNT),
+        Field(min_length=1, max_length=MAX_PROTOCOL_IMAGE_COUNT),
     ] = Field(
         ...,
         description=(
-            "A single local image path or http(s) URL, or a non-empty list of up to 4 such paths/URLs. "
+            "A single local image path or http(s) URL, or a non-empty list of such paths/URLs. "
             "Use a list to view or compare multiple images; list order is preserved. "
             "Supported types: gif, jpg/jpeg, png, webp. "
             "Do not include an image that is already visible in a user message."
@@ -64,8 +68,10 @@ class ViewImage(ToolArgumentsModel):
         image_urls = [value] if isinstance(value, str) else value
         if not image_urls:
             raise ValueError("image_url must contain at least one image path or URL")
-        if len(image_urls) > _MAX_IMAGE_COUNT:
-            raise ValueError(f"image_url supports at most {_MAX_IMAGE_COUNT} images")
+        if len(image_urls) > MAX_PROTOCOL_IMAGE_COUNT:
+            raise ValueError(
+                f"image_url supports at most {MAX_PROTOCOL_IMAGE_COUNT} images"
+            )
         for index, image_url in enumerate(image_urls, start=1):
             if not image_url.strip():
                 raise ValueError(f"Image {index} ({image_url!r}): image_url must not be empty")
@@ -82,11 +88,23 @@ def _image_filename(image_url: str, media_type: str) -> str:
     return f"image.{extension}"
 
 
-async def _load_images(image_urls: list[str]) -> list[tuple[str, bytes, str]]:
+async def _load_images(
+    image_urls: list[str],
+    *,
+    max_image_bytes: int,
+    max_total_bytes: int,
+) -> list[tuple[str, bytes, str]]:
     images = []
+    total_bytes = 0
     for index, image_url in enumerate(image_urls, start=1):
         try:
-            data, media_type = await load_image_for_understanding(image_url)
+            data, media_type = await load_image_for_understanding(
+                image_url,
+                max_image_bytes=max_image_bytes,
+            )
+            total_bytes += len(data)
+            if total_bytes > max_total_bytes:
+                raise ValueError(f"Total image size exceeds {max_total_bytes} bytes")
         except ValueError as exc:
             raise ValueError(f"Image {index} ({image_url!r}): {exc}") from exc
         except Exception as exc:
@@ -116,8 +134,17 @@ async def view_image(
         if isinstance(validated.image_url, str)
         else validated.image_url
     )
+    max_count, max_image_bytes, max_total_bytes = image_input_limits(
+        get_current_message_format()
+    )
+    if len(image_urls) > max_count:
+        return f"Error: image_url supports at most {max_count} images"
     try:
-        images = await _load_images(image_urls)
+        images = await _load_images(
+            image_urls,
+            max_image_bytes=max_image_bytes,
+            max_total_bytes=max_total_bytes,
+        )
     except ValueError as exc:
         return f"Error: {exc}"
     except Exception as exc:

@@ -20,6 +20,29 @@ SUPPORTED_IMAGE_TYPES = {
 }
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
+OPENAI_IMAGE_MAX_COUNT = 1500
+OPENAI_IMAGE_MAX_IMAGE_BYTES = 512 * 1024 * 1024
+OPENAI_IMAGE_MAX_TOTAL_BYTES = 512 * 1024 * 1024
+ANTHROPIC_IMAGE_MAX_COUNT = 100
+ANTHROPIC_IMAGE_MAX_IMAGE_BYTES = 10 * 1024 * 1024
+ANTHROPIC_IMAGE_MAX_TOTAL_BYTES = 128 * 1024 * 1024
+MAX_PROTOCOL_IMAGE_COUNT = max(OPENAI_IMAGE_MAX_COUNT, ANTHROPIC_IMAGE_MAX_COUNT)
+
+
+def image_input_limits(message_format: str | None) -> tuple[int, int, int]:
+    """Return official image count, per-image bytes, and total bytes limits."""
+    if message_format == "anthropic":
+        return (
+            ANTHROPIC_IMAGE_MAX_COUNT,
+            ANTHROPIC_IMAGE_MAX_IMAGE_BYTES,
+            ANTHROPIC_IMAGE_MAX_TOTAL_BYTES,
+        )
+    return (
+        OPENAI_IMAGE_MAX_COUNT,
+        OPENAI_IMAGE_MAX_IMAGE_BYTES,
+        OPENAI_IMAGE_MAX_TOTAL_BYTES,
+    )
+
 
 def image_media_type_from_bytes(data: bytes) -> str | None:
     if not isinstance(data, bytes) or not data:

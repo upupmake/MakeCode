@@ -221,10 +221,14 @@ def test_understand_image_accepts_single_or_bounded_image_list():
 
     with pytest.raises(ValueError, match="at least 1"):
         UnderstandImage.model_validate({"prompt": "describe", "image_url": []})
-    with pytest.raises(ValueError, match="at most 4"):
+    from utils.vision import MAX_PROTOCOL_IMAGE_COUNT
+
+    with pytest.raises(ValueError, match=f"at most {MAX_PROTOCOL_IMAGE_COUNT}"):
         UnderstandImage.model_validate({
             "prompt": "describe",
-            "image_url": ["one.png", "two.png", "three.png", "four.png", "five.png"],
+            "image_url": [
+                f"{index}.png" for index in range(MAX_PROTOCOL_IMAGE_COUNT + 1)
+            ],
         })
     with pytest.raises(ValueError, match=r"Image 2.*must not be empty"):
         UnderstandImage.model_validate({
@@ -358,7 +362,11 @@ async def test_understand_image_rejects_oversized_individual_image(png_file):
     second_path.write_bytes(MIN_PNG + b"\x00\x00")
     with (
         patch.object(understand_image, "is_understand_image_enabled", return_value=True),
-        patch.object(understand_image, "_MAX_IMAGE_BYTES", len(MIN_PNG) + 1),
+        patch.object(
+            understand_image,
+            "_image_understanding_limits",
+            return_value=(100, len(MIN_PNG) + 1, 128 * 1024 * 1024),
+        ),
         patch.object(understand_image, "create_image_understanding_llm_client") as create_client,
     ):
         output = await understand_image_handler(

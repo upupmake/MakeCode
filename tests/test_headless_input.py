@@ -547,6 +547,32 @@ def test_stream_input_rejects_invalid_image_path_without_starting_turn(
     assert not (root / "attachments").exists()
 
 
+def test_stream_input_accepts_more_than_four_images(monkeypatch, tmp_path):
+    from utils.conversations import ConversationStore
+
+    image_paths = []
+    for index in range(5):
+        image = tmp_path / f"image-{index}.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\n" + f"image-{index}".encode())
+        image_paths.append(image)
+    store = ConversationStore(tmp_path / "conversations")
+    store.create()
+    line = json.dumps(
+        {
+            "type": "user",
+            "content": [
+                {"type": "image", "path": str(path)} for path in image_paths
+            ],
+        }
+    )
+
+    exit_code, runtime, payloads = _run_loop(monkeypatch, [line], store=store)
+
+    assert exit_code == 0
+    assert payloads[0]["type"] == "result"
+    assert len(runtime.images[0]) == 5
+
+
 def test_stream_input_preserves_images_with_load_skill(monkeypatch, tmp_path):
     from utils.conversations import ConversationStore
 

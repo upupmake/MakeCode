@@ -456,7 +456,7 @@ MakeCode 将图像输入作为默认开启的配置项：通过 `/extra-tools` �
 #### 核心功能
 
 - **协议感知注入**：图像输入默认开启；`openai_chat` 注入 `UnderstandImage`，`openai_responses` / `anthropic` 注入 `ViewImage`；通过 `/extra-tools` 的「图像输入」开关关闭后不再注入这两个工具，子智能体默认不继承
-- **参数与限制**：`ViewImage` 使用 `image_url`（单个或最多 4 个本地路径 / `http(s)` URL）；`UnderstandImage` 使用 `prompt` 和 `image_url`；均仅接受 gif / jpg/jpeg / png / webp，按图片内容识别类型，单图不超过 10 MiB
+- **参数与限制**：`ViewImage` 使用 `image_url`（单个或本地路径 / `http(s)` URL 列表）；`UnderstandImage` 使用 `prompt` 和 `image_url`；均仅接受 gif / jpg/jpeg / png / webp，按图片内容识别类型；图片数量和大小按当前模型协议官方 API 图片限制校验
 - **三协议转换**：`openai_responses` 使用 `function_call_output.output` 的 `input_text` / `input_image` 数组；`anthropic` 使用 `tool_result.content` 的 `text` / `image` 块数组；跨协议投影到 `openai_chat` 时，`role=tool` 消息只保留文本占位符，图片投影到紧随工具结果后的 `user` 消息 `image_url` 中，不修改本地历史
 - **独立配置**：图像理解的处理模型通过 `/extra-tools` 指定；未指定时回退到当前主模型
 
@@ -1019,7 +1019,7 @@ printf '%s\n' \
 
 - `type` 与 `path` 必填；`filename` 可选（默认取 `path` 的文件名），`media_type` 可选（按图片魔数识别；若传入必须与实际内容一致）。支持 `gif`/`jpeg`/`png`/`webp`，文件名扩展名必须与实际类型一致。
 - `path` 支持绝对路径或相对当前工作目录的路径；必须是存在的普通文件，拒绝符号链接。MakeCode 读取后复制到当前会话的 `attachments/` 目录，对话消息只保存 canonical image block（`attachment_id`、`filename`、`media_type`），外部路径不会写入会话文件；后续轮次及 `--load` 恢复都会继续携带已输入的图片。
-- 单条消息最多 4 张图片；单图解码后不超过 10 MiB，单条消息图片总大小不超过 20 MiB。校验失败会输出 `error` 事件并跳过该轮，不会写入附件或启动 Turn。
+- 图片数量、单张大小和单条消息总大小按当前模型协议官方 API 图片限制校验：OpenAI Chat / Responses 最多 1,500 张/请求、请求总大小不超过 512 MB；Anthropic（200k 上下文模型）最多 100 张/请求、单图不超过 10 MB、请求总大小不超过 128 MB。校验失败会输出 `error` 事件并跳过该轮，不会写入附件或启动 Turn。
 - 图片会按原生多模态内容传给当前模型（OpenAI Chat 的 `image_url`、OpenAI Responses 的 `input_image`、Anthropic 的 `image`）；MakeCode 不检测模型是否支持 vision，模型不支持时由上游返回错误。Agent 主动读取本地路径或 URL 图片时，`openai_responses` / `anthropic` 使用 `ViewImage` 原生图片工具结果，`openai_chat` 使用 `UnderstandImage`（见 2.19）。
 - 与 `load_skill` 同时使用时保留图片块，并在 content 前拼接 Skill 文本块；`system/init` 的 `capabilities.image_input_channel` 为 `stream-json-image-input-v1` 时表示支持该能力；纯文本输入与 `-p` 单轮不支持图片块。
 
