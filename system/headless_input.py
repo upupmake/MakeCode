@@ -20,6 +20,7 @@ from system.stream_cancel import (
     cancel_current_response,
     clear_active_turn_id,
     get_active_turn_id,
+    is_cancel_available,
     set_active_turn_id,
     start_cancel_listener,
     stop_cancel_listener,
@@ -407,7 +408,7 @@ class StreamJsonInputLoop:
             self.ask_channel.cancel_pending_ask()
             return
 
-        if not cancel_current_response():
+        if not is_cancel_available():
             self._emit_interrupt_ack(
                 request_id=request_id,
                 status="skipped",
@@ -422,6 +423,7 @@ class StreamJsonInputLoop:
             reason="active_turn",
             turn_id=current_turn_id,
         )
+        cancel_current_response()
 
     def _store_user_images(
         self,

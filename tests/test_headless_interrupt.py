@@ -633,6 +633,16 @@ def test_stream_input_ask_user_interrupt_then_late_response_does_not_hang(
             ("accepted", "ask_user", "ask_user_pending"),
             ("accepted", "turn", "active_turn"),
         ]
+        turn_ack_index = next(
+            index for index, payload in enumerate(payloads)
+            if payload.get("type") == "control_ack"
+            and payload.get("scope") == "turn"
+        )
+        cancelled_result_index = next(
+            index for index, payload in enumerate(payloads)
+            if payload.get("type") == "result"
+        )
+        assert turn_ack_index < cancelled_result_index
         assert results[0]["subtype"] == "cancelled"
         assert runtime.answers == [{"choice": "<cancelled>"}]
 
