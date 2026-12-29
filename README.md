@@ -1091,7 +1091,7 @@ headless 默认使用 `bypassPermissions`，即完全关闭 HITL：终端命令�
 启用后：
 
 - 文本模式把问题与选项输出到 stderr，从 stdin 读取序号、选项原文或自定义回答；空行等价于 `<empty_input>`，EOF 或取消返回 `<cancelled>`。
-- `--output-format stream-json` 时在 stdout 输出 `control_request`（`subtype` 为 `ask_user`，含 `request_id`、`question`、`options`），调用方用相同 `request_id` 的 `control_response` 回复：`{"type":"control_response","request_id":"ask_1","response":{"choice":"..."}}`；也可发送 `{"type":"control","action":"interrupt"}` 取消。
+- `--output-format stream-json` 时在 stdout 输出 `control_request`（`subtype` 为 `ask_user`，含 `request_id`、`question`、`options`），调用方用相同 `request_id` 的 `control_response` 回复：`{"type":"control_response","request_id":"ask_1","response":{"choice":"..."}}`；也可发送 `{"type":"control","action":"interrupt"}` 取消。若 AskUser 的 `control_response` 已处理后再收到 `interrupt`，则按取消当前 Turn 处理；已结束请求的迟到或重复 `control_response` 会被忽略。
 - 文本输入搭配 `--output-format stream-json` 时，同时输出 `control_request` 和 stderr 菜单；回答按输入格式读取，即从 stdin 读取一行文本。
 - 自定义回答使用 `{"choice":"...","custom":true}`；`<cancelled>` 与 `<empty_input>` 表示未做出选择。
 - init JSON 的 `ask_user` 字段为 `enabled`/`disabled`，`ask_user_channel` 为 `text` 或 `stream-json`。

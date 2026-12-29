@@ -314,6 +314,8 @@ class StreamJsonInputLoop:
                 if payload == "interrupt":
                     cancel_current_response()
                 continue
+            if kind == "control_response":
+                continue
             if kind == "status":
                 self._emit_status(payload)
                 continue
@@ -386,6 +388,10 @@ class StreamJsonInputLoop:
                 request_id = payload.get("request_id")
                 return "status", request_id if isinstance(request_id, str) else None
             return "error", f"未知 control action: {action}"
+        if message_type == "control_response":
+            # Stale/duplicate AskUser responses belong to an already-resolved
+            # request; ignore them instead of emitting an error event.
+            return "control_response", payload
         if message_type not in (None, "user"):
             return "error", f"未知消息类型: {message_type}"
         message = payload.get("message")

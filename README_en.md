@@ -1117,7 +1117,7 @@ Headless mode defaults to `bypassPermissions`, fully disabling HITL: terminal co
 When enabled:
 
 - Text mode renders the question and options to stderr and reads a number, the option text, or custom text from stdin; an empty line maps to `<empty_input>`, while EOF or cancellation returns `<cancelled>`.
-- With `--output-format stream-json`, a `control_request` (`subtype: ask_user` with `request_id`, `question`, and `options`) is written to stdout. Reply with a `control_response` carrying the same `request_id`: `{"type":"control_response","request_id":"ask_1","response":{"choice":"..."}}`. Sending `{"type":"control","action":"interrupt"}` cancels it.
+- With `--output-format stream-json`, a `control_request` (`subtype: ask_user` with `request_id`, `question`, and `options`) is written to stdout. Reply with a `control_response` carrying the same `request_id`: `{"type":"control_response","request_id":"ask_1","response":{"choice":"..."}}`. Sending `{"type":"control","action":"interrupt"}` cancels the pending question. If the AskUser `control_response` has already been processed and an `interrupt` arrives afterward, it cancels the current Turn; stale or duplicate `control_response` lines for finished requests are ignored.
 - With text input and `--output-format stream-json`, both the `control_request` and the stderr menu are emitted; the answer follows the input format and is read as one text line from stdin.
 - Custom answers use `{"choice":"...","custom":true}`; `<cancelled>` and `<empty_input>` mean no decision was made.
 - The init JSON reports `ask_user` as `enabled`/`disabled` and `ask_user_channel` as `text` or `stream-json`.

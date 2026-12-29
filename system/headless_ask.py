@@ -45,6 +45,10 @@ class _PendingAsk:
             self.answer = answer
         self.event.set()
 
+    def is_resolved(self) -> bool:
+        with self._lock:
+            return self.answer is not None
+
 
 class AskUserChannel:
     """Route stdin lines to a pending AskUser call."""
@@ -213,6 +217,10 @@ def _handle_json_line(pending: _PendingAsk, line: str) -> bool:
     message_type = payload.get("type")
     if message_type == "control":
         if payload.get("action") == "interrupt":
+            if pending.is_resolved():
+                # The answer already arrived; let the outer input loop handle
+                # this interrupt as a turn cancellation instead of swallowing it.
+                return False
             pending.resolve(_CANCELLED)
             return True
         return False
