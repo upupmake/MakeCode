@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from urllib.parse import unquote, urlparse
 
 import httpx
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from init import log_error_traceback
 from system.models import get_current_message_format, normalize_message_format
@@ -20,7 +20,11 @@ from utils.llm_client import (
     close_async_llm_client,
     create_image_understanding_llm_client,
 )
-from utils.tool_validation import ToolArgumentsModel, build_tool_definitions
+from utils.tool_validation import (
+    ToolArgumentsModel,
+    build_tool_definitions,
+    normalize_image_url_value,
+)
 from utils.vision import (
     MAX_PROTOCOL_IMAGE_COUNT,
     SUPPORTED_IMAGE_TYPES,
@@ -91,6 +95,17 @@ class UnderstandImage(ToolArgumentsModel):
             "Do not include an image that is already visible in a user message."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_image_url_input(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "image_url" in data:
+            normalized = dict(data)
+            normalized["image_url"] = normalize_image_url_value(
+                data["image_url"]
+            )
+            return normalized
+        return data
 
     @field_validator("image_url")
     @classmethod

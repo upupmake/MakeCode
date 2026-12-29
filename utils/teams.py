@@ -668,7 +668,7 @@ class TeammateManager:
 
             # 处理工具调用
             for tc in tool_calls:
-                tool_name = resolve_tool_name(tc["name"])
+                tool_name = resolve_tool_name(tc["name"], mcp_handlers)
                 tool_id = tc["id"]
                 tool_args = tc["arguments"]
                 # 回显工具调用参数到主控制台（如果启用）

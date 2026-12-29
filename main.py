@@ -691,7 +691,7 @@ async def _agent_loop_with_client(
         stop_reason = raw_message.get("stop_reason") if isinstance(raw_message, dict) else None
 
         for tc in tool_calls:
-            tool_name = resolve_tool_name(tc["name"])
+            tool_name = resolve_tool_name(tc["name"], mcp_handlers)
             tool_id = tc["id"]
             tool_args = tc["arguments"]
             post_tui(TuiRegion.STATUS, f"🛠️ {tool_name} 执行中…")

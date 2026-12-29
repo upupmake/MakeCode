@@ -805,6 +805,7 @@ class AgentRuntime:
         self,
         client,
         definitions: list[dict[str, Any]],
+        mcp_handlers: dict[str, Any] | None = None,
     ) -> tuple[str, bool]:
         while True:
             self._inject_pending_injections()
@@ -852,7 +853,7 @@ class AgentRuntime:
             if not tool_calls:
                 return response_text, False
             for tool_call in tool_calls:
-                tool_name = resolve_tool_name(tool_call["name"])
+                tool_name = resolve_tool_name(tool_call["name"], mcp_handlers)
                 tool_id = tool_call["id"]
                 tool_args = tool_call["arguments"]
                 self._emit(
@@ -1193,7 +1194,11 @@ class AgentRuntime:
             if recall_query:
                 await self._recall(recall_query)
             inject_project_instructions(self.messages, paths.workdir())
-            text, cancelled = await self._agent_loop(client, definitions)
+            text, cancelled = await self._agent_loop(
+                client,
+                definitions,
+                mcp_handlers,
+            )
             self._save()
             usage = {
                 "context_tokens": estimate_tokens(

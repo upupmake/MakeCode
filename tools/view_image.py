@@ -7,13 +7,17 @@ from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import unquote, urlparse
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from init import log_error_traceback
 from system.models import get_current_message_format
 from tools.extra_tools import is_understand_image_enabled
 from tools.understand_image import load_image_for_understanding
-from utils.tool_validation import ToolArgumentsModel, build_tool_definitions
+from utils.tool_validation import (
+    ToolArgumentsModel,
+    build_tool_definitions,
+    normalize_image_url_value,
+)
 from utils.vision import (
     MAX_PROTOCOL_IMAGE_COUNT,
     image_input_limits,
@@ -61,6 +65,17 @@ class ViewImage(ToolArgumentsModel):
             "Do not include an image that is already visible in a user message."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_image_url_input(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "image_url" in data:
+            normalized = dict(data)
+            normalized["image_url"] = normalize_image_url_value(
+                data["image_url"]
+            )
+            return normalized
+        return data
 
     @field_validator("image_url")
     @classmethod

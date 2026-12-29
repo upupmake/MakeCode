@@ -28,6 +28,7 @@ from utils.tool_validation import (
     ToolArgumentsModel,
     build_tool_definitions,
     merge_tool_model_registries,
+    normalize_tool_arguments,
 )
 
 _OUTPUT_TRUNCATION_MARKER_PATTERN = re.compile(
@@ -174,6 +175,13 @@ class RunTerminalCommand(ToolArgumentsModel):
             "Execution is bound to the workspace root directory and has a hard timeout of 120 seconds."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_command_aliases(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        return normalize_tool_arguments("RunTerminalCommand", dict(data))
 
 
 def _build_terminal_argv(terminal_type: str, command: str) -> list[str]:
@@ -500,12 +508,7 @@ class FileRead(ToolArgumentsModel):
     def normalize_path_aliases(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        alias_keys = [key for key in ("file", "file_path") if key in data]
-        if not alias_keys or "path" in data or len(alias_keys) > 1:
-            return data
-        normalized = dict(data)
-        normalized["path"] = normalized.pop(alias_keys[0])
-        return normalized
+        return normalize_tool_arguments("FileRead", dict(data))
 
     @field_validator("regions", mode="before")
     @classmethod
@@ -647,6 +650,13 @@ class FileCreate(ToolArgumentsModel):
         description="Path to the file to write, relative to workspace by default. Paths outside workspace require user permission."
     )
     content: str = Field(..., description="The content to write to the file.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_path_aliases(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        return normalize_tool_arguments("FileCreate", dict(data))
 
 
 def file_create(path: str, content: str) -> str:
@@ -793,6 +803,13 @@ class FileEdit(ToolArgumentsModel):
             except json.JSONDecodeError:
                 pass
         return v
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_path_aliases(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        return normalize_tool_arguments("FileEdit", dict(data))
 
 
 _LINE_NUMBER_PREFIX_PATTERN = re.compile(r"^(\d+)[:\-](.*)$")
@@ -1242,9 +1259,15 @@ def _find_unique_edit_sequence(
                     + ", ".join(f"#{index}" for index in sorted(conflict_indexes))
                 )
             else:
-                last_no_match = (
-                    f"edit sequence has no valid forward match in {match_mode} mode"
-                )
+                if match_mode == "reindented":
+                    last_no_match = (
+                        "edit sequence has no valid forward match in reindented mode; "
+                        "re-read the file and copy exact indentation/order, or split the edits"
+                    )
+                else:
+                    last_no_match = (
+                        f"edit sequence has no valid forward match in {match_mode} mode"
+                    )
             continue
         if len(solutions) > 1:
             first = solutions[0]

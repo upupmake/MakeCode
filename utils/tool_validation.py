@@ -22,6 +22,31 @@ class ToolArgumentValidationError(ValueError):
 
 # HITL declines return this prefix instead of raising, so classification must recognise it.
 TOOL_DENIAL_MARKER = "User Denied Execution."
+_TOOL_ERROR_PREFIXES = (
+    "Error:",
+    TOOL_DENIAL_MARKER,
+    "Error executing tool '",
+)
+_TOOL_ERROR_STATUS_PREFIXES = (
+    "Status: timed_out",
+    "Status: startup_error",
+    "Status: execution_error",
+)
+_TOOL_ARGUMENT_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
+    "RunTerminalCommand": {
+        "command": ("Command", "CommandLine", "command_line"),
+    },
+    "FileRead": {
+        "path": ("file", "file_path", "filePath"),
+    },
+    "FileCreate": {
+        "path": ("file", "file_path", "filePath"),
+    },
+    "FileEdit": {
+        "path": ("file", "file_path", "filePath"),
+    },
+}
+_ASK_USER_OPTION_CONTENT_ALIASES = ("title", "label", "text")
 
 
 def is_tool_error_output(output: Any) -> bool:
@@ -31,10 +56,138 @@ def is_tool_error_output(output: Any) -> bool:
     HITL denial string, or an error-shaped mapping. Exceptions are flagged by the callers.
     """
     if isinstance(output, str):
-        return output.startswith(("Error:", TOOL_DENIAL_MARKER))
+        return output.startswith(_TOOL_ERROR_PREFIXES) or output.startswith(
+            _TOOL_ERROR_STATUS_PREFIXES
+        )
     if isinstance(output, Mapping):
         return output.get("status") == "error" or "error" in output
     return False
+
+
+def _normalize_argument_alias_key(name: str) -> str:
+    return name.replace("_", "").replace("-", "").casefold()
+
+
+def normalize_image_url_value(value: Any) -> Any:
+    """Decode JSON-encoded image_url strings while leaving plain paths intact."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text:
+        return value
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return value
+        if isinstance(parsed, list) and all(
+            isinstance(item, str) for item in parsed
+        ):
+            return parsed
+        return value
+    if text.startswith('"'):
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return value
+        if isinstance(parsed, str):
+            return parsed
+    return value
+
+
+def _normalize_ask_user_options(options: Any) -> Any:
+    if isinstance(options, str):
+        text = options.strip()
+        if not text:
+            return options
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return options
+        if not isinstance(parsed, list):
+            return options
+        options = parsed
+    if not isinstance(options, list):
+        return options
+    normalized: list[Any] = []
+    content_keys = ("content", *_ASK_USER_OPTION_CONTENT_ALIASES)
+    for item in options:
+        if isinstance(item, str):
+            normalized.append({"content": item})
+            continue
+        if not isinstance(item, dict):
+            normalized.append(item)
+            continue
+        normalized_item = dict(item)
+        present_keys = [key for key in content_keys if key in normalized_item]
+        if not present_keys:
+            normalized.append(normalized_item)
+            continue
+        anchor_key = (
+            "content" if "content" in normalized_item else present_keys[0]
+        )
+        anchor_value = normalized_item[anchor_key]
+        for key in present_keys:
+            if key == anchor_key:
+                continue
+            if normalized_item[key] != anchor_value:
+                raise ValueError(
+                    "Conflicting values for AskUser option content fields: "
+                    f"'{anchor_key}' vs '{key}'"
+                )
+        for key in _ASK_USER_OPTION_CONTENT_ALIASES:
+            normalized_item.pop(key, None)
+        normalized_item["content"] = anchor_value
+        normalized.append(normalized_item)
+    return normalized
+
+
+def normalize_tool_arguments(
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    """Apply code-level compatibility aliases before strict model validation."""
+    aliases = _TOOL_ARGUMENT_ALIASES.get(tool_name)
+    if aliases:
+        alias_map: dict[str, str] = {}
+        for canonical, alias_names in aliases.items():
+            alias_map[_normalize_argument_alias_key(canonical)] = canonical
+            for alias in alias_names:
+                alias_map[_normalize_argument_alias_key(alias)] = canonical
+        normalized: dict[str, Any] = {}
+        seen: dict[str, tuple[str, Any]] = {}
+        for key, value in arguments.items():
+            if not isinstance(key, str):
+                normalized[key] = value
+                continue
+            resolved_canonical = alias_map.get(
+                _normalize_argument_alias_key(key)
+            )
+            if resolved_canonical is None:
+                normalized[key] = value
+                continue
+            if resolved_canonical in seen:
+                anchor_key, anchor_value = seen[resolved_canonical]
+                if value != anchor_value:
+                    raise ValueError(
+                        f"Conflicting values for '{resolved_canonical}' fields: "
+                        f"'{anchor_key}' vs '{key}'"
+                    )
+                continue
+            seen[resolved_canonical] = (key, value)
+            normalized[resolved_canonical] = value
+    else:
+        normalized = dict(arguments)
+
+    if tool_name == "AskUser" and "options" in normalized:
+        normalized["options"] = _normalize_ask_user_options(
+            normalized["options"]
+        )
+    if tool_name in {"ViewImage", "UnderstandImage"} and "image_url" in normalized:
+        normalized["image_url"] = normalize_image_url_value(
+            normalized["image_url"]
+        )
+    return normalized
 
 
 def format_tool_content(output: Any) -> str:
@@ -204,6 +357,18 @@ def validate_builtin_tool_arguments(
         model: type[ToolArgumentsModel],
 ) -> dict[str, Any]:
     arguments = parse_tool_arguments(tool_name, raw_arguments)
+    try:
+        arguments = normalize_tool_arguments(tool_name, arguments)
+    except ValueError as exc:
+        expected_fields = ", ".join(model.model_fields)
+        raise ToolArgumentValidationError(
+            tool_name,
+            f"Error: Invalid arguments for {tool_name}.\n"
+            f"- $: {exc} [validation_error]\n"
+            f"Expected fields: {expected_fields}.",
+        ) from exc
+    if tool_name == "UpdateTasksStatus" and arguments == {"tasks": []}:
+        return {"tasks": []}
     try:
         validated = model.model_validate(arguments)
     except ValidationError as exc:

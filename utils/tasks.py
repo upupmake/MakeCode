@@ -448,6 +448,8 @@ class TaskManager:
         return prepared_tasks
 
     def update_tasks_status(self, tasks: Any, **kwargs) -> list[dict[str, Any]]:
+        if isinstance(tasks, list) and not tasks:
+            return []
         try:
             validated_model = UpdateTasksStatus.model_validate({"tasks": tasks})
             updates = validated_model.tasks

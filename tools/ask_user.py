@@ -4,13 +4,17 @@
 import json
 from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from system.ask_user_backend import ASK_USER
 from system.console_render import console_lock
 from system.tui_proxies import choose_tui
 from system.window_attention import request_window_attention
-from utils.tool_validation import ToolArgumentsModel, build_tool_definitions
+from utils.tool_validation import (
+    ToolArgumentsModel,
+    build_tool_definitions,
+    normalize_tool_arguments,
+)
 
 
 class Option(ToolArgumentsModel):
@@ -65,6 +69,13 @@ class AskUser(ToolArgumentsModel):
             except json.JSONDecodeError:
                 return v
         return v
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_options_input(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "options" in data:
+            return normalize_tool_arguments("AskUser", dict(data))
+        return data
 
 
 def ask_user(question: str, options: list, **kwargs) -> str:
