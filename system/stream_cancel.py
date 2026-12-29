@@ -20,6 +20,8 @@ _terminal_active_count = 0
 _terminal_cancel_event = threading.Event()
 _terminal_lock = threading.Lock()
 _cancel_available_callbacks: list = []
+_active_turn_id: str | None = None
+_active_turn_lock = threading.RLock()
 
 
 def _notify_cancel_available_changed() -> None:
@@ -103,6 +105,24 @@ def is_terminal_cancelled() -> bool:
     return _terminal_cancel_event.is_set()
 
 
+def set_active_turn_id(turn_id: str | None) -> None:
+    global _active_turn_id
+    with _active_turn_lock:
+        _active_turn_id = turn_id
+
+
+def clear_active_turn_id(turn_id: str | None = None) -> None:
+    global _active_turn_id
+    with _active_turn_lock:
+        if turn_id is None or _active_turn_id == turn_id:
+            _active_turn_id = None
+
+
+def get_active_turn_id() -> str | None:
+    with _active_turn_lock:
+        return _active_turn_id
+
+
 def start_cancel_listener():
     """启动取消监听。在流式输出前调用。"""
     global _cancel_requested, _response_active, _response_task
@@ -141,6 +161,7 @@ def reset_cancel():
     global _cancel_requested, _terminal_active_count, _response_active, _response_task
     _cancel_requested = False
     _response_active = False
+    clear_active_turn_id()
     with _response_task_lock:
         _response_task = None
     with _terminal_lock:

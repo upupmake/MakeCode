@@ -22,8 +22,10 @@ from typing import Any
 from prompts import get_orchestrator_system_prompt
 from system.models import get_current_model_config
 from system.stream_cancel import (
+    clear_active_turn_id,
     is_cancelled,
     register_response_task,
+    set_active_turn_id,
     unregister_response_task,
 )
 from system.tool_progress import tool_progress_scope
@@ -295,6 +297,7 @@ class TurnResult:
     cancelled: bool = False
     permission_denials: list[dict[str, Any]] = field(default_factory=list)
     duration_ms: int = 0
+    turn_id: str | None = None
 
 
 class AgentRuntime:
@@ -1083,6 +1086,7 @@ class AgentRuntime:
         *,
         skill_name: str | None = None,
         images: list[dict[str, Any]] | None = None,
+        turn_id: str | None = None,
     ) -> TurnResult:
         started = time.perf_counter()
         self._discard_stale_notification_injections()
@@ -1099,7 +1103,13 @@ class AgentRuntime:
         try:
             self._activate_workspace()
             self._turn_counter += 1
-            self._current_turn_id = f"turn_{self._turn_counter}"
+            requested_turn_id = (
+                turn_id.strip()
+                if isinstance(turn_id, str) and turn_id.strip()
+                else None
+            )
+            self._current_turn_id = requested_turn_id or f"turn_{self._turn_counter}"
+            set_active_turn_id(self._current_turn_id)
             self._turn_started_at = time.perf_counter()
             self._last_heartbeat_at = self._turn_started_at
             image_blocks = list(images or [])
@@ -1228,6 +1238,7 @@ class AgentRuntime:
             )
         finally:
             self._turn_active = False
+            clear_active_turn_id(self._current_turn_id)
             if response_task is not None:
                 unregister_response_task(response_task)
             if client is not None:
@@ -1256,4 +1267,5 @@ class AgentRuntime:
             cancelled=cancelled,
             permission_denials=list(self._permission_denials),
             duration_ms=duration_ms,
+            turn_id=self._current_turn_id,
         )

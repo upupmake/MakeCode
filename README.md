@@ -991,6 +991,20 @@ printf '%s\n' \
 
 `--output-format` 可选 `text`、`json`、`stream-json`，任意输入格式都可以搭配任意输出格式。`--replay-user-messages` 需要 `stream-json` 输出，`--include-partial-messages` 同样需要 `stream-json` 输出。JSON 输入支持 `{"type":"control","action":"interrupt"}` 取消当前轮，`{"type":"control","action":"notification",...}` 在 Turn 内注入通知（见下文“运行期通知注入”），以及 `{"type":"control","action":"status","request_id":"..."}` 查询运行中进程的实时状态（见下文“运行期状态查询”）。
 
+`control/interrupt` 支持可选的 `request_id`（任意字符串，会在 ack 中原样回显）和 `turn_id`（非空字符串，必须匹配当前活跃 Turn；不匹配或非法时返回 skipped 且不取消当前 Turn）。收到 interrupt 后会立即在 stdout 输出 `control_ack`：
+
+```json
+{"type":"control_ack","action":"interrupt","status":"accepted","scope":"turn","reason":"active_turn","request_id":"req_1","turn_id":"turn_1","session_id":"conv_..."}
+```
+
+- `accepted` + `scope:"turn"` + `reason:"active_turn"`：活跃 Turn 已接受取消，之后保证输出该轮的 `result(subtype:"cancelled")`。
+- `accepted` + `scope:"ask_user"` + `reason:"ask_user_pending"`：AskUser 处于 pending 时只取消 AskUser（工具返回 `{"choice":"<cancelled>"}`），当前 Turn 继续；需要取消 Turn 时在 AskUser 结束后再发一次 interrupt。AskUser 已 resolve 后的 interrupt 返回 `scope:"turn"`。
+- `idle` + `scope:"none"` + `reason:"no_active_turn"`：当前没有活跃 Turn，未带 `turn_id` 的 interrupt 不取消任何 Turn。
+- `skipped` + `scope:"none"` + `reason:"turn_id_mismatch"` 或 `"invalid_turn_id"`：`turn_id` 不匹配或非法，不取消任何 Turn。
+- `request_id` 仅在请求提供时回显；`turn_id` 为当前活跃 Turn ID（存在时回显）；`session_id` 始终存在。`system/init.capabilities.interrupt_ack_channel` 为 `stream-json-interrupt-ack-v1`。
+
+user 消息可在顶层或 `message` 内带可选 `turn_id`（非空字符串），会作为该轮 `turn_id` 透传到运行期事件与 `result`；未提供时使用 MakeCode 生成的 `turn_N`，`result` 也会回显 `turn_id`。
+
 结构化 Skill 加载（`load_skill`）：
 
 在 `--input-format json/stream-json` 下，user 消息可以带一个顶层 `load_skill` 字段，显式指定本轮要加载的已启用 Skill，不依赖对用户文本的斜杠解析。推荐写法如下（也兼容放在 `message` 内）：
@@ -1091,7 +1105,7 @@ headless 默认使用 `bypassPermissions`，即完全关闭 HITL：终端命令�
 启用后：
 
 - 文本模式把问题与选项输出到 stderr，从 stdin 读取序号、选项原文或自定义回答；空行等价于 `<empty_input>`，EOF 或取消返回 `<cancelled>`。
-- `--output-format stream-json` 时在 stdout 输出 `control_request`（`subtype` 为 `ask_user`，含 `request_id`、`question`、`options`），调用方用相同 `request_id` 的 `control_response` 回复：`{"type":"control_response","request_id":"ask_1","response":{"choice":"..."}}`；也可发送 `{"type":"control","action":"interrupt"}` 取消。若 AskUser 的 `control_response` 已处理后再收到 `interrupt`，则按取消当前 Turn 处理；已结束请求的迟到或重复 `control_response` 会被忽略。
+- `--output-format stream-json` 时在 stdout 输出 `control_request`（`subtype` 为 `ask_user`，含 `request_id`、`question`、`options`），调用方用相同 `request_id` 的 `control_response` 回复：`{"type":"control_response","request_id":"ask_1","response":{"choice":"..."}}`；也可发送 `{"type":"control","action":"interrupt"}` 取消（AskUser 未回答时 ack 为 `status:"accepted", scope:"ask_user"`）。若 AskUser 的 `control_response` 已处理后再收到 `interrupt`，则按取消当前 Turn 处理（ack 为 `scope:"turn"`）；已结束请求的迟到或重复 `control_response` 会被忽略。
 - 文本输入搭配 `--output-format stream-json` 时，同时输出 `control_request` 和 stderr 菜单；回答按输入格式读取，即从 stdin 读取一行文本。
 - 自定义回答使用 `{"choice":"...","custom":true}`；`<cancelled>` 与 `<empty_input>` 表示未做出选择。
 - init JSON 的 `ask_user` 字段为 `enabled`/`disabled`，`ask_user_channel` 为 `text` 或 `stream-json`。
@@ -1197,7 +1211,7 @@ printf '%s\n' \
 
 - `text`：stdout 第一行是 `system/init` JSON，随后输出最终 assistant 文本；诊断信息走 stderr。
 - `json`：先输出一条 `system/init`，之后每轮输出一条 `result` 对象，包含 `result`、`session_id`、`usage`、`compactions`、`is_error`、`permission_denials`、`duration_ms`。
-- `stream-json`：逐行输出 `system/init`、`assistant_delta`（可选）、`reasoning_delta`（可选）、`assistant`、`usage`（每次模型请求完成后的用量）、`tool_use`、`tool_status`（工具开始/结束状态）、`tool_progress`（工具增量输出，可选）、`tool_result`、`heartbeat`（真实进展心跳）、`task_update`（任务快照）、`injection`（上下文注入回执）、`compact`（压缩事件）、`status`（状态查询响应）、`result`。
+- `stream-json`：逐行输出 `system/init`、`assistant_delta`（可选）、`reasoning_delta`（可选）、`assistant`、`usage`（每次模型请求完成后的用量）、`tool_use`、`tool_status`（工具开始/结束状态）、`tool_progress`（工具增量输出，可选）、`tool_result`、`heartbeat`（真实进展心跳）、`task_update`（任务快照）、`injection`（上下文注入回执）、`compact`（压缩事件）、`status`（状态查询响应）、`control_ack`（interrupt 受理回执）、`result`。
 
 新增事件说明（现有事件形状保持不变）：
 
@@ -1208,6 +1222,8 @@ printf '%s\n' \
 - `heartbeat`：仅在真实进展点输出（模型流式输出、模型请求完成、工具输出、工具完成），15 秒节流，不依赖定时器空转，因此卡住的工具不会持续重置外部空闲超时；字段 `phase`（`model_stream`/`model_request`/`tool_progress`/`tool_completed`）、`tool_name`、`elapsed_ms`（本轮已用时间）、`busy`；`system/init.capabilities.heartbeat_channel` 为 `stream-json-heartbeat-v1`。
 - `task_update`：任务管理类工具（`CreateTasks`、`UpdateTasksContent`、`UpdateTasksStatus`、`UpdateTasksDependencies`、`DeleteAllTasks`）成功执行后输出完整任务快照，字段 `tasks` 为 `[{task_id, subject, description, status, depend_on, is_runnable}]`；`description` 为空时为空串，`is_runnable` 表示该任务当前是否可执行；`system/init.capabilities.task_update_channel` 为 `stream-json-task-update-v1`。
 - `injection`：每次实际注入上下文 append 并保存成功后、下一次模型请求前输出；字段 `tokens`（本次实际应用的 opaque dedupe tokens，展平去重保序）、`count`（本次实际应用的注入记录数，一条 notification 控制消息或一次通用 `enqueue_injection` 均算 1；`tokens` 为空时 `count` 仍大于 0）；不包含 metadata/notification 语义；`system/init.capabilities.injection_channel` 为 `stream-json-injection-v1`。
+- `control_ack`：收到 interrupt 后立即输出的受理回执，字段 `action`、`status`（`accepted`/`idle`/`skipped`）、`scope`（`turn`/`ask_user`/`none`）、`reason`、可选 `request_id`、可选 `turn_id`、`session_id`；`system/init.capabilities.interrupt_ack_channel` 为 `stream-json-interrupt-ack-v1`。ack 只表示受理/作用域，最终终态仍是该轮 `result`。
+- `result` 在可用时包含 `turn_id`（用户输入透传或 MakeCode 生成的轮次 ID）。
 - 新事件带通用字段：`seq`（运行期事件序号）、`ts`（UTC ISO8601）、`turn_id`（当前轮次标识）。`assistant` 事件内容与既有事件字段保持原样。
 
 headless 每轮请求前会执行与 TUI 相同的两层上下文压缩，并通过 `compact` 事件暴露。`json` 格式把这些事件收在 `result.compactions`；`stream-json` 还会实时输出。

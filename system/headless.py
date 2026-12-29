@@ -316,6 +316,7 @@ class HeadlessRunner:
                 "tool_progress_channel": "stream-json-tool-progress-v1",
                 "task_update_channel": "stream-json-task-update-v1",
                 "heartbeat_channel": "stream-json-heartbeat-v1",
+                "interrupt_ack_channel": "stream-json-interrupt-ack-v1",
             },
             "session_persisted": not self.options.no_session_persistence,
             "resumed": snapshot is not None,
@@ -665,6 +666,9 @@ class HeadlessRunner:
                 "duration_ms": result.duration_ms,
                 "error": result.error,
             }
+            turn_id = getattr(result, "turn_id", None)
+            if turn_id is not None:
+                payload["turn_id"] = turn_id
             sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
             sys.stdout.flush()
         else:

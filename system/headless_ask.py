@@ -45,6 +45,14 @@ class _PendingAsk:
             self.answer = answer
         self.event.set()
 
+    def resolve_if_unresolved(self, answer: dict[str, Any]) -> bool:
+        with self._lock:
+            if self.answer is not None:
+                return False
+            self.answer = answer
+        self.event.set()
+        return True
+
     def is_resolved(self) -> bool:
         with self._lock:
             return self.answer is not None
@@ -134,6 +142,22 @@ class AskUserChannel:
             return True
         pending.resolve(_parse_text_answer(line, pending.options))
         return True
+
+    def pending_interrupt_scope(self) -> str | None:
+        """Return the interrupt scope for the current pending AskUser."""
+        with self._lock:
+            pending = self._pending
+        if pending is None:
+            return None
+        return "turn" if pending.is_resolved() else "ask_user"
+
+    def cancel_pending_ask(self) -> bool:
+        """Cancel an unresolved pending AskUser; return whether one was cancelled."""
+        with self._lock:
+            pending = self._pending
+        if pending is None:
+            return False
+        return pending.resolve_if_unresolved(_CANCELLED)
 
     def close(self) -> None:
         with self._lock:

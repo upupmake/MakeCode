@@ -376,6 +376,7 @@ def test_system_init_reports_config_paths_and_capabilities(
         "tool_progress_channel": "stream-json-tool-progress-v1",
         "task_update_channel": "stream-json-task-update-v1",
         "heartbeat_channel": "stream-json-heartbeat-v1",
+        "interrupt_ack_channel": "stream-json-interrupt-ack-v1",
     }
     assert not default_shared.exists()
     assert not (workspace / ".makecode").exists()

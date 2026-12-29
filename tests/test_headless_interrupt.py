@@ -56,6 +56,28 @@ async def _wait_for_payload(
         await asyncio.sleep(0.01)
 
 
+async def _wait_for_payload_count(
+    stream: StringIO,
+    predicate,
+    count: int,
+    timeout: float = 3.0,
+) -> list[dict]:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        payloads = [
+            json.loads(line)
+            for line in stream.getvalue().splitlines()
+            if line.strip()
+        ]
+        if len([payload for payload in payloads if predicate(payload)]) >= count:
+            return payloads
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(
+                f"Timed out waiting for {count} matching payloads; got {payloads!r}"
+            )
+        await asyncio.sleep(0.01)
+
+
 async def _wait_for_results(stream: StringIO, count: int) -> list[dict]:
     deadline = asyncio.get_running_loop().time() + 3
     while True:
@@ -210,21 +232,54 @@ def test_stream_input_interrupt_cancels_turn_and_next_turn_continues(
 
         stdin.feed({"type": "user", "message": {"role": "user", "content": "first"}})
         assert await asyncio.to_thread(started.wait, 2.0)
-        stdin.feed({"type": "control", "action": "interrupt"})
+        stdin.feed(
+            {
+                "type": "control",
+                "action": "interrupt",
+                "request_id": "req-cancel-1",
+            }
+        )
 
         results = await _wait_for_results(stream, 1)
+        payloads = [
+            json.loads(line)
+            for line in stream.getvalue().splitlines()
+            if line.strip()
+        ]
+        ack = next(
+            payload for payload in payloads if payload.get("type") == "control_ack"
+        )
+        assert ack == {
+            "type": "control_ack",
+            "action": "interrupt",
+            "status": "accepted",
+            "scope": "turn",
+            "reason": "active_turn",
+            "request_id": "req-cancel-1",
+            "turn_id": "turn_1",
+            "session_id": session_id,
+        }
+        assert payloads.index(ack) < payloads.index(results[0])
         assert results[0]["type"] == "result"
         assert results[0]["subtype"] == "cancelled"
         assert results[0]["is_error"] is False
         assert results[0]["result"] == ""
         assert results[0]["session_id"] == session_id
+        assert results[0]["turn_id"] == "turn_1"
 
-        stdin.feed({"type": "user", "content": "second"})
+        stdin.feed(
+            {
+                "type": "user",
+                "content": "second",
+                "turn_id": "client-turn-2",
+            }
+        )
         results = await _wait_for_results(stream, 2)
         assert results[1]["subtype"] == "success"
         assert results[1]["is_error"] is False
         assert results[1]["result"] == "second turn completed"
         assert results[1]["session_id"] == session_id
+        assert results[1]["turn_id"] == "client-turn-2"
 
         stdin.close()
         exit_code = await asyncio.wait_for(run_task, timeout=3)
@@ -243,6 +298,7 @@ def test_stream_input_interrupt_cancels_turn_and_next_turn_continues(
         if line.strip()
     ]
     assert [payload["type"] for payload in payloads].count("result") == 2
+    assert [payload["type"] for payload in payloads].count("control_ack") == 1
 
 
 class _AskRuntime:
@@ -290,6 +346,154 @@ class _AskRuntime:
             stream_cancel.unregister_response_task(task)
 
 
+class _AckRuntime:
+    def __init__(self):
+        self.started = threading.Event()
+        self.queries: list[str] = []
+
+    async def run_turn(self, query, *, turn_id=None, **kwargs):
+        self.queries.append(query)
+        task = asyncio.current_task()
+        stream_cancel.register_response_task(task)
+        try:
+            if query == "block":
+                self.started.set()
+                await asyncio.Event().wait()
+                return TurnResult(
+                    text="unexpected",
+                    session_id="conv_test",
+                    messages=[],
+                    turn_id=turn_id,
+                )
+            return TurnResult(
+                text=f"ok:{query}",
+                session_id="conv_test",
+                messages=[],
+                turn_id=turn_id,
+            )
+        except asyncio.CancelledError:
+            return TurnResult(
+                text="",
+                session_id="conv_test",
+                messages=[],
+                cancelled=True,
+                turn_id=turn_id,
+            )
+        finally:
+            stream_cancel.unregister_response_task(task)
+
+
+def test_stream_input_interrupt_ack_mismatch_idle_and_turn_id_echo(
+    monkeypatch,
+):
+    async def scenario():
+        stdin = _BlockingStdin()
+        monkeypatch.setattr(sys, "stdin", stdin)
+        stream = StringIO()
+        writer = StreamJsonWriter(stream, session_id="conv_test")
+        runtime = _AckRuntime()
+        input_loop = StreamJsonInputLoop(runtime, writer)
+        run_task = asyncio.create_task(input_loop.run())
+
+        stdin.feed({"type": "user", "content": "block", "turn_id": "turn-A"})
+        assert await asyncio.to_thread(runtime.started.wait, 2.0)
+        stdin.feed(
+            {
+                "type": "control",
+                "action": "interrupt",
+                "request_id": "req-skip",
+                "turn_id": "turn-WRONG",
+            }
+        )
+        payloads = await _wait_for_payload_count(
+            stream,
+            lambda payload: payload.get("type") == "control_ack",
+            1,
+        )
+        acks = [
+            payload for payload in payloads
+            if payload.get("type") == "control_ack"
+        ]
+        assert acks[0] == {
+            "type": "control_ack",
+            "action": "interrupt",
+            "status": "skipped",
+            "scope": "none",
+            "reason": "turn_id_mismatch",
+            "request_id": "req-skip",
+            "turn_id": "turn-A",
+            "session_id": "conv_test",
+        }
+        assert not any(
+            payload.get("type") == "result" for payload in payloads
+        )
+
+        # Old clients without request_id/turn_id remain supported.
+        stdin.feed({"type": "control", "action": "interrupt"})
+        payloads = await _wait_for_payload_count(
+            stream,
+            lambda payload: payload.get("type") == "control_ack",
+            2,
+        )
+        acks = [
+            payload for payload in payloads
+            if payload.get("type") == "control_ack"
+        ]
+        assert acks[1] == {
+            "type": "control_ack",
+            "action": "interrupt",
+            "status": "accepted",
+            "scope": "turn",
+            "reason": "active_turn",
+            "turn_id": "turn-A",
+            "session_id": "conv_test",
+        }
+        results = await _wait_for_results(stream, 1)
+        assert results[0]["subtype"] == "cancelled"
+        assert results[0]["turn_id"] == "turn-A"
+
+        stdin.feed(
+            {
+                "type": "control",
+                "action": "interrupt",
+                "request_id": "req-idle",
+            }
+        )
+        payloads = await _wait_for_payload_count(
+            stream,
+            lambda payload: payload.get("type") == "control_ack",
+            3,
+        )
+        acks = [
+            payload for payload in payloads
+            if payload.get("type") == "control_ack"
+        ]
+        assert acks[2] == {
+            "type": "control_ack",
+            "action": "interrupt",
+            "status": "idle",
+            "scope": "none",
+            "reason": "no_active_turn",
+            "request_id": "req-idle",
+            "session_id": "conv_test",
+        }
+        assert len([payload for payload in payloads if payload.get("type") == "result"]) == 1
+
+        stdin.feed({"type": "user", "content": "next", "turn_id": "turn-B"})
+        results = await _wait_for_results(stream, 2)
+        assert results[1]["subtype"] == "success"
+        assert results[1]["result"] == "ok:next"
+        assert results[1]["turn_id"] == "turn-B"
+        assert runtime.queries == ["block", "next"]
+
+        stdin.close()
+        return await asyncio.wait_for(run_task, timeout=3)
+
+    exit_code = asyncio.run(scenario())
+    stream_cancel.reset_cancel()
+    assert exit_code == 0
+
+
 def test_stream_input_ask_user_response_then_interrupt_cancels_turn(
     monkeypatch,
 ):
@@ -304,7 +508,7 @@ def test_stream_input_ask_user_response_then_interrupt_cancels_turn(
         input_loop = StreamJsonInputLoop(runtime, writer, ask_channel=channel)
         run_task = asyncio.create_task(input_loop.run())
 
-        stdin.feed({"type": "user", "content": "ask"})
+        stdin.feed({"type": "user", "content": "ask", "turn_id": "turn-ask"})
         payloads = await _wait_for_payload(
             stream,
             lambda payload: payload.get("type") == "control_request",
@@ -323,6 +527,26 @@ def test_stream_input_ask_user_response_then_interrupt_cancels_turn(
         stdin.feed({"type": "control", "action": "interrupt"})
 
         results = await _wait_for_results(stream, 1)
+        payloads = [
+            json.loads(line)
+            for line in stream.getvalue().splitlines()
+            if line.strip()
+        ]
+        acks = [
+            payload for payload in payloads
+            if payload.get("type") == "control_ack"
+        ]
+        assert acks == [
+            {
+                "type": "control_ack",
+                "action": "interrupt",
+                "status": "accepted",
+                "scope": "turn",
+                "reason": "active_turn",
+                "turn_id": "turn-ask",
+                "session_id": "conv_test",
+            }
+        ]
         assert results[0]["subtype"] == "cancelled"
         assert results[0]["is_error"] is False
         assert await asyncio.to_thread(after_ask.wait, 2.0)
@@ -362,7 +586,7 @@ def test_stream_input_ask_user_interrupt_then_late_response_does_not_hang(
         input_loop = StreamJsonInputLoop(runtime, writer, ask_channel=channel)
         run_task = asyncio.create_task(input_loop.run())
 
-        stdin.feed({"type": "user", "content": "ask"})
+        stdin.feed({"type": "user", "content": "ask", "turn_id": "turn-ask"})
         payloads = await _wait_for_payload(
             stream,
             lambda payload: payload.get("type") == "control_request",
@@ -384,6 +608,19 @@ def test_stream_input_ask_user_interrupt_then_late_response_does_not_hang(
         )
         stdin.feed({"type": "control", "action": "interrupt"})
         results = await _wait_for_results(stream, 1)
+        payloads = [
+            json.loads(line)
+            for line in stream.getvalue().splitlines()
+            if line.strip()
+        ]
+        acks = [
+            payload for payload in payloads
+            if payload.get("type") == "control_ack"
+        ]
+        assert [(ack["status"], ack["scope"], ack["reason"]) for ack in acks] == [
+            ("accepted", "ask_user", "ask_user_pending"),
+            ("accepted", "turn", "active_turn"),
+        ]
         assert results[0]["subtype"] == "cancelled"
         assert runtime.answers == [{"choice": "<cancelled>"}]
 
@@ -406,3 +643,40 @@ def test_stream_input_ask_user_interrupt_then_late_response_does_not_hang(
         if line.strip()
     ]
     assert not any(payload.get("type") == "error" for payload in payloads)
+
+
+def test_stream_json_writer_and_parser_echo_optional_turn_id():
+    stream = StringIO()
+    writer = StreamJsonWriter(stream, session_id="conv_test")
+    writer.write_result(
+        TurnResult(
+            text="ok",
+            session_id="conv_test",
+            messages=[],
+            turn_id="turn_custom",
+        )
+    )
+    payload = json.loads(stream.getvalue())
+    assert payload["turn_id"] == "turn_custom"
+
+    kind, message = StreamJsonInputLoop._parse_line(
+        json.dumps({"type": "user", "content": "hi", "turn_id": " turn_x "})
+    )
+    assert kind == "user"
+    assert message["turn_id"] == "turn_x"
+    kind, message = StreamJsonInputLoop._parse_line(
+        json.dumps(
+            {
+                "type": "user",
+                "message": {"role": "user", "content": "hi"},
+                "turn_id": "turn_y",
+            }
+        )
+    )
+    assert kind == "user"
+    assert message["turn_id"] == "turn_y"
+    kind, message = StreamJsonInputLoop._parse_line(
+        json.dumps({"type": "user", "content": "hi", "turn_id": "  "})
+    )
+    assert kind == "error"
+    assert "turn_id" in message

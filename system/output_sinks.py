@@ -276,26 +276,28 @@ class StreamJsonWriter:
             )
 
     def write_result(self, result: Any) -> None:
-        self.write(
-            {
-                "type": "result",
-                "subtype": (
-                    "cancelled"
-                    if result.cancelled
-                    else "error"
-                    if result.is_error
-                    else "success"
-                ),
-                "is_error": result.is_error,
-                "result": result.text,
-                "session_id": result.session_id,
-                "usage": result.usage,
-                "compactions": getattr(result, "compactions", []),
-                "permission_denials": result.permission_denials,
-                "duration_ms": result.duration_ms,
-                "error": result.error,
-            }
-        )
+        payload: dict[str, Any] = {
+            "type": "result",
+            "subtype": (
+                "cancelled"
+                if result.cancelled
+                else "error"
+                if result.is_error
+                else "success"
+            ),
+            "is_error": result.is_error,
+            "result": result.text,
+            "session_id": result.session_id,
+            "usage": result.usage,
+            "compactions": getattr(result, "compactions", []),
+            "permission_denials": result.permission_denials,
+            "duration_ms": result.duration_ms,
+            "error": result.error,
+        }
+        turn_id = getattr(result, "turn_id", None)
+        if turn_id is not None:
+            payload["turn_id"] = turn_id
+        self.write(payload)
 
 
 class TextSink:

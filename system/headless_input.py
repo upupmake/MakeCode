@@ -18,6 +18,9 @@ from system.models import get_current_message_format
 from system.output_sinks import StreamJsonWriter
 from system.stream_cancel import (
     cancel_current_response,
+    clear_active_turn_id,
+    get_active_turn_id,
+    set_active_turn_id,
     start_cancel_listener,
     stop_cancel_listener,
 )
@@ -170,6 +173,9 @@ class StreamJsonInputLoop:
         self.status_provider = status_provider
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._turn_state_lock = threading.RLock()
+        self._turn_active = False
+        self._active_requested_turn_id: str | None = None
 
     async def run(self) -> int:
         self._loop = asyncio.get_running_loop()
@@ -193,29 +199,44 @@ class StreamJsonInputLoop:
             if not query and not image_blocks and skill_name is None:
                 self._emit_error("用户消息没有可用的文本或图片内容。")
                 continue
+            requested_turn_id = message.get("turn_id")
+            if not isinstance(requested_turn_id, str):
+                requested_turn_id = None
             if self.replay_user_messages and self.writer is not None:
                 self.writer.write_user_message(raw_message)
-            start_cancel_listener()
+            self._begin_active_turn(requested_turn_id)
             try:
-                if self.stop_event is not None and self.stop_event.is_set():
-                    return exit_code
-                if skill_name is None:
-                    result = await self._run_turn(query, images=image_blocks)
-                else:
-                    try:
+                start_cancel_listener()
+                try:
+                    if self.stop_event is not None and self.stop_event.is_set():
+                        return exit_code
+                    if skill_name is None:
                         result = await self._run_turn(
                             query,
-                            skill_name=skill_name,
                             images=image_blocks,
+                            turn_id=requested_turn_id,
                         )
-                    except SkillInvocationError:
-                        result = await self._run_turn(
-                            f"The skill '{skill_name}' was not loaded successfully."
-                            f"\n\n{query}",
-                            images=image_blocks,
-                        )
+                    else:
+                        try:
+                            result = await self._run_turn(
+                                query,
+                                skill_name=skill_name,
+                                images=image_blocks,
+                                turn_id=requested_turn_id,
+                            )
+                        except SkillInvocationError:
+                            result = await self._run_turn(
+                                f"The skill '{skill_name}' was not loaded successfully."
+                                f"\n\n{query}",
+                                images=image_blocks,
+                                turn_id=requested_turn_id,
+                            )
+                finally:
+                    stop_cancel_listener()
             finally:
-                stop_cancel_listener()
+                self._end_active_turn()
+            if getattr(result, "turn_id", None) is None and requested_turn_id is not None:
+                result.turn_id = requested_turn_id
             turn_exit_code = self._emit_result(result)
             if turn_exit_code != 0:
                 exit_code = turn_exit_code
@@ -226,13 +247,143 @@ class StreamJsonInputLoop:
         *,
         skill_name: str | None = None,
         images: list[dict[str, Any]] | None = None,
+        turn_id: str | None = None,
     ) -> TurnResult:
         kwargs: dict[str, Any] = {}
         if skill_name is not None:
             kwargs["skill_name"] = skill_name
         if images:
             kwargs["images"] = images
+        if turn_id is not None:
+            kwargs["turn_id"] = turn_id
         return await self.runtime.run_turn(query, **kwargs)
+
+    def _begin_active_turn(self, requested_turn_id: str | None) -> None:
+        with self._turn_state_lock:
+            self._turn_active = True
+            self._active_requested_turn_id = requested_turn_id
+        if requested_turn_id is not None:
+            set_active_turn_id(requested_turn_id)
+
+    def _end_active_turn(self) -> None:
+        with self._turn_state_lock:
+            self._turn_active = False
+            self._active_requested_turn_id = None
+        clear_active_turn_id()
+
+    def _is_turn_active(self) -> bool:
+        with self._turn_state_lock:
+            return self._turn_active
+
+    def _current_turn_id(self) -> str | None:
+        active_turn_id = get_active_turn_id()
+        if active_turn_id is not None:
+            return active_turn_id
+        with self._turn_state_lock:
+            if not self._turn_active:
+                return None
+            return self._active_requested_turn_id
+
+    @staticmethod
+    def _parse_interrupt_control(line: str) -> dict[str, Any] | None:
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        if payload.get("type") != "control" or payload.get("action") != "interrupt":
+            return None
+        return payload
+
+    def _emit_interrupt_ack(
+        self,
+        *,
+        request_id: Any = None,
+        status: str,
+        scope: str,
+        reason: str,
+        turn_id: str | None = None,
+    ) -> None:
+        if self.writer is None:
+            return
+        payload: dict[str, Any] = {
+            "type": "control_ack",
+            "action": "interrupt",
+            "status": status,
+            "scope": scope,
+            "reason": reason,
+            "session_id": self.writer.session_id,
+        }
+        if request_id is not None:
+            payload["request_id"] = request_id
+        if turn_id is not None:
+            payload["turn_id"] = turn_id
+        self.writer.write(payload)
+
+    def _handle_interrupt(self, payload: dict[str, Any]) -> None:
+        request_id = payload.get("request_id")
+        requested_turn_id: str | None = None
+        if "turn_id" in payload:
+            raw_turn_id = payload.get("turn_id")
+            if not isinstance(raw_turn_id, str) or not raw_turn_id.strip():
+                self._emit_interrupt_ack(
+                    request_id=request_id,
+                    status="skipped",
+                    scope="none",
+                    reason="invalid_turn_id",
+                )
+                return
+            requested_turn_id = raw_turn_id.strip()
+
+        active = self._is_turn_active()
+        current_turn_id = self._current_turn_id() if active else None
+        if not active:
+            self._emit_interrupt_ack(
+                request_id=request_id,
+                status="idle" if requested_turn_id is None else "skipped",
+                scope="none",
+                reason=(
+                    "no_active_turn"
+                    if requested_turn_id is None
+                    else "turn_id_mismatch"
+                ),
+            )
+            return
+        if requested_turn_id is not None and requested_turn_id != current_turn_id:
+            self._emit_interrupt_ack(
+                request_id=request_id,
+                status="skipped",
+                scope="none",
+                reason="turn_id_mismatch",
+                turn_id=current_turn_id,
+            )
+            return
+
+        ask_scope = (
+            self.ask_channel.pending_interrupt_scope()
+            if self.ask_channel is not None
+            else None
+        )
+        if ask_scope == "ask_user":
+            self._emit_interrupt_ack(
+                request_id=request_id,
+                status="accepted",
+                scope="ask_user",
+                reason="ask_user_pending",
+                turn_id=current_turn_id,
+            )
+            self.ask_channel.cancel_pending_ask()
+            return
+
+        self._emit_interrupt_ack(
+            request_id=request_id,
+            status="accepted",
+            scope="turn",
+            reason="active_turn",
+            turn_id=current_turn_id,
+        )
+        cancel_current_response()
 
     def _store_user_images(
         self,
@@ -304,6 +455,10 @@ class StreamJsonInputLoop:
                     self.ask_channel.close()
                 self._put(_EOF)
                 return
+            interrupt_payload = self._parse_interrupt_control(line)
+            if interrupt_payload is not None:
+                self._handle_interrupt(interrupt_payload)
+                continue
             if self.ask_channel is not None and self.ask_channel.handle_line(line):
                 continue
             line = line.strip()
@@ -406,6 +561,13 @@ class StreamJsonInputLoop:
             if not isinstance(load_skill, str) or not load_skill.strip():
                 return "error", "load_skill 必须是非空字符串。"
             message = {**message, "load_skill": load_skill.strip()}
+        turn_id = payload.get("turn_id")
+        if turn_id is None:
+            turn_id = message.get("turn_id")
+        if turn_id is not None:
+            if not isinstance(turn_id, str) or not turn_id.strip():
+                return "error", "turn_id 必须是非空字符串。"
+            message = {**message, "turn_id": turn_id.strip()}
         return "user", message
 
     @staticmethod

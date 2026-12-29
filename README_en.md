@@ -1017,6 +1017,20 @@ Input and output formats are independent:
 
 `--output-format` accepts `text`, `json`, and `stream-json`, and any input format may be combined with any output format. `--replay-user-messages` and `--include-partial-messages` require `stream-json` output. JSON input supports `{"type":"control","action":"interrupt"}`, `{"type":"control","action":"notification",...}` for in-turn notification injection (see "Runtime notification injection" below), and `{"type":"control","action":"status","request_id":"..."}` for live status of the running process (see "Runtime status query" below).
 
+`control/interrupt` accepts optional `request_id` (any string, echoed unchanged in the ack) and `turn_id` (a non-empty string that must match the active Turn; mismatch or invalid input returns skipped without cancelling the current Turn). On receiving an interrupt, MakeCode immediately writes a `control_ack` to stdout:
+
+```json
+{"type":"control_ack","action":"interrupt","status":"accepted","scope":"turn","reason":"active_turn","request_id":"req_1","turn_id":"turn_1","session_id":"conv_..."}
+```
+
+- `accepted` + `scope:"turn"` + `reason:"active_turn"`: the active Turn accepted cancellation; a `result(subtype:"cancelled")` for that Turn is guaranteed afterward.
+- `accepted` + `scope:"ask_user"` + `reason:"ask_user_pending"`: when AskUser is pending, only AskUser is cancelled (the tool returns `{"choice":"<cancelled>"}`) and the Turn continues; send another interrupt after AskUser resolves to cancel the Turn. An interrupt after AskUser has resolved returns `scope:"turn"`.
+- `idle` + `scope:"none"` + `reason:"no_active_turn"`: there is no active Turn and the interrupt had no `turn_id`, so nothing was cancelled.
+- `skipped` + `scope:"none"` + `reason:"turn_id_mismatch"` or `"invalid_turn_id"`: the `turn_id` did not match or was invalid, so nothing was cancelled.
+- `request_id` is echoed only when provided; `turn_id` is the active Turn ID when available; `session_id` is always present. `system/init.capabilities.interrupt_ack_channel` is `stream-json-interrupt-ack-v1`.
+
+A user message may carry an optional `turn_id` (non-empty string) at the top level or inside `message`; it is passed through as the Turn's `turn_id` in runtime events and `result`. When omitted, MakeCode uses a generated `turn_N` and still echoes `turn_id` in `result`.
+
 Structured skill loading (`load_skill`):
 
 With `--input-format json/stream-json`, a user message may carry a top-level `load_skill` field that explicitly loads an enabled skill for the turn, without relying on slash-command parsing. The canonical form is shown below (placing it inside `message` is also accepted):
@@ -1117,7 +1131,7 @@ Headless mode defaults to `bypassPermissions`, fully disabling HITL: terminal co
 When enabled:
 
 - Text mode renders the question and options to stderr and reads a number, the option text, or custom text from stdin; an empty line maps to `<empty_input>`, while EOF or cancellation returns `<cancelled>`.
-- With `--output-format stream-json`, a `control_request` (`subtype: ask_user` with `request_id`, `question`, and `options`) is written to stdout. Reply with a `control_response` carrying the same `request_id`: `{"type":"control_response","request_id":"ask_1","response":{"choice":"..."}}`. Sending `{"type":"control","action":"interrupt"}` cancels the pending question. If the AskUser `control_response` has already been processed and an `interrupt` arrives afterward, it cancels the current Turn; stale or duplicate `control_response` lines for finished requests are ignored.
+- With `--output-format stream-json`, a `control_request` (`subtype: ask_user` with `request_id`, `question`, and `options`) is written to stdout. Reply with a `control_response` carrying the same `request_id`: `{"type":"control_response","request_id":"ask_1","response":{"choice":"..."}}`. Sending `{"type":"control","action":"interrupt"}` cancels the pending question (the ack is `status:"accepted", scope:"ask_user"` while AskUser is unanswered). If the AskUser `control_response` has already been processed and an `interrupt` arrives afterward, it cancels the current Turn (ack `scope:"turn"`); stale or duplicate `control_response` lines for finished requests are ignored.
 - With text input and `--output-format stream-json`, both the `control_request` and the stderr menu are emitted; the answer follows the input format and is read as one text line from stdin.
 - Custom answers use `{"choice":"...","custom":true}`; `<cancelled>` and `<empty_input>` mean no decision was made.
 - The init JSON reports `ask_user` as `enabled`/`disabled` and `ask_user_channel` as `text` or `stream-json`.
@@ -1223,7 +1237,7 @@ Output formats:
 
 - `text`: stdout starts with the `system/init` JSON line followed by the final assistant text; diagnostics go to stderr.
 - `json`: one `system/init` line followed by one `result` object per turn with `result`, `session_id`, `usage`, `compactions`, `is_error`, `permission_denials`, and `duration_ms`.
-- `stream-json`: newline-delimited `system/init`, optional `assistant_delta`, optional `reasoning_delta`, `assistant`, `usage` (per model request), `tool_use`, `tool_status` (tool start/end status), optional `tool_progress` (incremental tool output), `tool_result`, `heartbeat` (progress heartbeat), `task_update` (task snapshot), `injection` (context injection receipt), `compact`, `status` (status query response), and `result` events.
+- `stream-json`: newline-delimited `system/init`, optional `assistant_delta`, optional `reasoning_delta`, `assistant`, `usage` (per model request), `tool_use`, `tool_status` (tool start/end status), optional `tool_progress` (incremental tool output), `tool_result`, `heartbeat` (progress heartbeat), `task_update` (task snapshot), `injection` (context injection receipt), `compact`, `status` (status query response), `control_ack` (interrupt acknowledgement), and `result` events.
 
 New events (existing event shapes are unchanged):
 
@@ -1234,6 +1248,8 @@ New events (existing event shapes are unchanged):
 - `heartbeat`: emitted only at genuine progress points (model stream chunks, model request completion, tool output, tool completion), throttled to once every 15 seconds and never driven by an idle timer, so a stuck tool cannot keep resetting external idle timeouts. Fields: `phase` (`model_stream`/`model_request`/`tool_progress`/`tool_completed`), `tool_name`, `elapsed_ms` (time since the turn started), and `busy`; `system/init.capabilities.heartbeat_channel` is `stream-json-heartbeat-v1`.
 - `task_update`: emitted after a task management tool (`CreateTasks`, `UpdateTasksContent`, `UpdateTasksStatus`, `UpdateTasksDependencies`, `DeleteAllTasks`) succeeds, with a full task snapshot in `tasks` as `[{task_id, subject, description, status, depend_on, is_runnable}]`; `description` is an empty string when unset and `is_runnable` indicates whether the task is currently runnable; `system/init.capabilities.task_update_channel` is `stream-json-task-update-v1`.
 - `injection`: emitted after injection context is actually appended and saved and before the next model request. Fields: `tokens` (applied opaque dedupe tokens, flattened, deduplicated, and order-preserving) and `count` (number of applied injection records; one notification control message or one generic `enqueue_injection` call counts as 1, and `count` remains greater than 0 when `tokens` is empty). It carries no metadata/notification semantics; `system/init.capabilities.injection_channel` is `stream-json-injection-v1`.
+- `control_ack`: immediate acknowledgement emitted after receiving an interrupt, with `action`, `status` (`accepted`/`idle`/`skipped`), `scope` (`turn`/`ask_user`/`none`), `reason`, optional `request_id`, optional `turn_id`, and `session_id`; `system/init.capabilities.interrupt_ack_channel` is `stream-json-interrupt-ack-v1`. The ack only reports acceptance/scope; the Turn's `result` remains the final terminal state.
+- `result` includes `turn_id` when available (the user-supplied Turn ID or MakeCode-generated Turn ID).
 - New events carry common fields: `seq` (runtime event sequence), `ts` (UTC ISO8601), and `turn_id` (current turn identifier). The `assistant` event payload and existing event fields remain unchanged.
 
 Before each turn, headless runs the same two-layer context compaction as the TUI and exposes it through `compact` events. The `json` format collects these events in `result.compactions`; `stream-json` also emits them live.

@@ -101,6 +101,7 @@ def test_text_mode_emits_init_json_then_answer(runner_env, capsys):
         "tool_progress_channel": "stream-json-tool-progress-v1",
         "task_update_channel": "stream-json-task-update-v1",
         "heartbeat_channel": "stream-json-heartbeat-v1",
+        "interrupt_ack_channel": "stream-json-interrupt-ack-v1",
     }
     assert set(init["config_paths"]) == {
         "shared_config_dir",
