@@ -1214,7 +1214,7 @@ MCP 配置文件位于 `{paths.mcp_config_file()}`。服务名是唯一标识；
                 current_values.get("model_key"),
             ):
                 self.console.print(
-                    "\n[bold red]❌ 额外工具配置未保存。[/bold red]",
+                    "\n[bold red]❌ 图像输入配置未保存。[/bold red]",
                     tui_region=TuiRegion.BACKGROUND,
                 )
                 continue

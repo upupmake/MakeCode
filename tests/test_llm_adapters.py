@@ -839,7 +839,7 @@ def test_responses_preserves_builtin_strict_settings_and_only_file_read_allows_o
     tools = (main_module.COMMON_TOOLS + main_module.MEMORY_RECALL_TOOLS
              + main_module.MEMORY_SELF_MANAGEMENT_TOOLS + main_module.SKILL_TOOLS
              + main_module.TASK_MANAGER_TOOLS + main_module.TEAM_TOOLS + main_module.ASK_USER_TOOLS
-             + main_module.UNDERSTAND_IMAGE_TOOLS + main_module.TITLE_GENERATION_TOOLS
+             + main_module.VIEW_IMAGE_TOOLS + main_module.TITLE_GENERATION_TOOLS
              + memory.LONG_TERM_MEMORY_TOOLS + TODO_TOOLS)
 
     definitions = [candidate for tool in tools

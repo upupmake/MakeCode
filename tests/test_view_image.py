@@ -11,13 +11,17 @@ from pydantic import TypeAdapter
 from system.models import ModelConfig
 from system.tool_registry import ToolRegistry
 from tools import view_image
-from tools.view_image import ViewImage
+from tools.understand_image import UNDERSTAND_IMAGE_TOOLS
+from tools.view_image import VIEW_IMAGE_TOOLS, ViewImage
 from tools.view_image import view_image as view_image_handler
 from utils.conversations import ConversationStore
 from utils.llm_client import (
     AsyncBaseLLMClient,
     build_anthropic_request_messages,
     build_openai_responses_request,
+    format_anthropic_tools,
+    format_openai_responses_tools,
+    format_openai_tools,
     sanitize_openai_messages,
 )
 from utils.tool_validation import (
@@ -109,7 +113,7 @@ async def test_view_image_reports_errors_without_storing_images(tmp_path, png_fi
 
     with patch.object(view_image, "is_understand_image_enabled", return_value=False):
         disabled = await view_image_handler(str(png_file), conversation_root=conversation_root)
-    assert disabled.startswith("Error: ViewImage is disabled")
+    assert disabled.startswith("Error: Image input is disabled")
 
     with patch.object(view_image, "is_understand_image_enabled", return_value=True):
         no_root = await view_image_handler(str(png_file))
@@ -187,6 +191,37 @@ def test_view_image_tool_surface_respects_disabled_extra_tools(monkeypatch):
     assert "ViewImage" not in names
     assert "UnderstandImage" not in names
     assert "ViewImage" not in registry.tool_names([])
+
+
+@pytest.mark.parametrize(("message_format", "formatter", "expected", "absent"), [
+    ("openai_chat", format_openai_tools, "UnderstandImage", "ViewImage"),
+    ("openai_responses", format_openai_responses_tools, "ViewImage", "UnderstandImage"),
+    ("anthropic", format_anthropic_tools, "ViewImage", "UnderstandImage"),
+])
+def test_protocol_formatters_filter_image_tools(
+    monkeypatch,
+    message_format,
+    formatter,
+    expected,
+    absent,
+):
+    tools = [*UNDERSTAND_IMAGE_TOOLS, *VIEW_IMAGE_TOOLS]
+
+    monkeypatch.setattr("utils.llm_client.is_understand_image_enabled", lambda: True)
+    names = {
+        tool.get("name") or (tool.get("function") or {}).get("name")
+        for tool in formatter(tools)
+    }
+    assert expected in names
+    assert absent not in names
+
+    monkeypatch.setattr("utils.llm_client.is_understand_image_enabled", lambda: False)
+    names = {
+        tool.get("name") or (tool.get("function") or {}).get("name")
+        for tool in formatter(tools)
+    }
+    assert "UnderstandImage" not in names
+    assert "ViewImage" not in names
 
 
 def _native_image_history(tmp_path):

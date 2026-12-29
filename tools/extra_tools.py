@@ -1,5 +1,5 @@
 """
-额外工具配置 — 与模型目录解耦，只保存启用状态和可选模型身份。
+额外工具配置 — 保存图像输入开关与可选的图像理解模型身份。
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from system.models import ModelConfig, ModelKey, get_model_manager
 from utils import paths
 
 UNDERSTAND_IMAGE_TOOL_ID = "UnderstandImage"
+IMAGE_INPUT_CONFIG_ID = "ImageInput"
 DEFAULT_UNDERSTAND_IMAGE_ENABLED = True
 
 
@@ -47,8 +48,11 @@ def _load_raw() -> dict[str, Any]:
         return _empty_config()
     if not isinstance(data, dict):
         return _empty_config()
+    raw_tool = data.get(UNDERSTAND_IMAGE_TOOL_ID)
+    if raw_tool is None:
+        raw_tool = data.get(IMAGE_INPUT_CONFIG_ID)
     return {
-        UNDERSTAND_IMAGE_TOOL_ID: _normalize_tool_config(data.get(UNDERSTAND_IMAGE_TOOL_ID)),
+        UNDERSTAND_IMAGE_TOOL_ID: _normalize_tool_config(raw_tool),
     }
 
 

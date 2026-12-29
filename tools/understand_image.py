@@ -164,7 +164,7 @@ async def understand_image(prompt: str, image_url: str | list[str], **kwargs) ->
         return f"Error: Invalid arguments provided to UnderstandImage. {exc}"
 
     if not is_understand_image_enabled():
-        return "Error: UnderstandImage is disabled. Enable it in /extra-tools first."
+        return "Error: Image input is disabled. Enable it in /extra-tools first."
 
     try:
         image_urls = (

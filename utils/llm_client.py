@@ -27,6 +27,7 @@ from prompts import (
     get_summary_system_prompt,
     get_summary_user_prompt,
 )
+from tools.extra_tools import is_understand_image_enabled
 from utils.tool_validation import (
     format_tool_content,
     format_tool_result_text,
@@ -428,7 +429,45 @@ def _inline_schema_refs(schema):
     return walk(schema)
 
 
+_IMAGE_TOOL_NAMES = frozenset({"UnderstandImage", "ViewImage"})
+
+
+def _filter_image_tools_for_protocol(
+    tools: list[dict[str, Any]],
+    message_format: str,
+) -> list[dict[str, Any]]:
+    if not is_understand_image_enabled():
+        allowed_image_tool = None
+    elif message_format == "openai_chat":
+        allowed_image_tool = "UnderstandImage"
+    else:
+        allowed_image_tool = "ViewImage"
+
+    def keep(tool: dict[str, Any]) -> bool:
+        if not isinstance(tool, dict):
+            return True
+        name, _, _ = _extract_tool_info(tool)
+        return name not in _IMAGE_TOOL_NAMES or name == allowed_image_tool
+
+    filtered: list[dict[str, Any]] = []
+    for tool in tools:
+        if isinstance(tool, dict) and tool.get("type") == "namespace":
+            children = [
+                child
+                for child in tool.get("tools", [])
+                if not isinstance(child, dict) or keep(child)
+            ]
+            if children:
+                copied = dict(tool)
+                copied["tools"] = children
+                filtered.append(copied)
+        elif not isinstance(tool, dict) or keep(tool):
+            filtered.append(tool)
+    return filtered
+
+
 def format_openai_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tools = _filter_image_tools_for_protocol(tools, "openai_chat")
     result = []
     for tool in tools:
         source_tools = tool.get("tools", []) if isinstance(tool, dict) and tool.get("type") == "namespace" else [tool]
@@ -1252,6 +1291,7 @@ def apply_anthropic_cache_breakpoint(
 
 
 def format_openai_responses_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tools = _filter_image_tools_for_protocol(tools, "openai_responses")
     result = []
     for tool in tools:
         candidates = tool.get("tools", []) if tool.get("type") == "namespace" else [tool]
@@ -1582,6 +1622,7 @@ def _normalized_openai_responses_blocks(native_blocks: list[dict[str, Any]]) -> 
 
 
 def format_anthropic_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tools = _filter_image_tools_for_protocol(tools, "anthropic")
     result = []
     for tool in tools:
         candidates = tool.get("tools", []) if tool.get("type") == "namespace" else [tool]

@@ -467,19 +467,19 @@ MakeCode allows agents to proactively ask users questions when uncertain, rather
 - Letting users choose among multiple technical approaches
 - Decisions requiring user preferences or domain knowledge
 
-### 2.19 Image Tools: ViewImage / UnderstandImage (`tools/view_image.py`, `tools/understand_image.py`)
+### 2.19 Image Input: ViewImage / UnderstandImage (`tools/view_image.py`, `tools/understand_image.py`)
 
-MakeCode selects its image tool from the active model's `message_format`:
+MakeCode exposes image input as a default-on configuration item: the `/extra-tools` "Image input" switch controls whether an image tool is injected; when enabled, the active model's `message_format` selects the matching tool, and when disabled neither tool is injected. The concrete tools are:
 
 - **`ViewImage` (`openai_responses` / `anthropic`)**: the orchestrator reads local paths or image URLs and receives the images as native image content blocks in the tool result, so the main model can inspect them directly. Images are copied into the conversation `attachments/` directory and remain available in later turns and after `--load`.
 - **`UnderstandImage` (`openai_chat`)**: Chat Completions `role=tool` messages only accept text, so this tool keeps its independent multimodal request and returns only the text answer as the tool result without writing the image back into the main conversation history.
 
 #### Core Features
 
-- **Protocol-aware exposure**: `openai_chat` exposes only `UnderstandImage`; `openai_responses` / `anthropic` expose only `ViewImage`. Both are controlled by the `/extra-tools` image-tool switch, enabled by default, and are not inherited by sub-agents by default
+- **Protocol-aware injection**: image input is enabled by default; `openai_chat` gets `UnderstandImage`, while `openai_responses` / `anthropic` get `ViewImage`. Turning off the `/extra-tools` "Image input" switch stops injecting either tool; sub-agents do not inherit them by default
 - **Arguments and limits**: `ViewImage` takes `image_url` (one path or `http(s)` URL, or up to 4); `UnderstandImage` takes `prompt` plus `image_url`. Both accept gif / jpg/jpeg / png / webp only, detect type from content, and cap each image at 10 MiB
 - **Three-protocol conversion**: `openai_responses` uses `function_call_output.output` with `input_text` / `input_image` items; `anthropic` uses `tool_result.content` with `text` / `image` blocks; when history is projected to `openai_chat`, the `role=tool` message keeps only a text placeholder and images are projected into a `user` message `image_url` block immediately after the tool results, without mutating local history
-- **Dedicated config**: the extra processing model for UnderstandImage is still configured in `/extra-tools`; if unset it falls back to the current main model
+- **Dedicated config**: the image-understanding processing model is configured in `/extra-tools`; if unset it falls back to the current main model
 
 #### Typical Uses
 
@@ -652,7 +652,7 @@ Agent/
 ├─ tools/
 │  ├─ todo.py               # internal todo manager for sub-agents
 │  ├─ ask_user.py            # agent proactive questioning tool
-│  ├─ extra_tools.py         # extra-tool enable switch and processing-model config
+│  ├─ extra_tools.py         # image-input switch and processing-model config
 │  ├─ view_image.py          # main-agent native image reading tool (Responses / Anthropic)
 │  └─ understand_image.py    # main-agent image understanding tool (OpenAI Chat)
 ├─ utils/
@@ -809,7 +809,7 @@ flowchart TD
 - `system/models.py` provides model configuration management with multi-model persistence, favorites, and `reasoning_effort` settings.
 - `tools/todo.py` allows sub-agents to maintain internal todos for multi-step task tracking.
 - `tools/ask_user.py` allows agents to proactively ask users questions when uncertain, supporting option lists and custom input via a TUI interactive panel.
-- `tools/view_image.py` lets the `openai_responses` / `anthropic` orchestrator read local or remote images through native tool-result images; `tools/understand_image.py` lets the `openai_chat` orchestrator analyze a local path or image URL with one extra multimodal request. Both are controlled by the `/extra-tools` switch, where UnderstandImage's processing model is also configured.
+- `tools/view_image.py` lets the `openai_responses` / `anthropic` orchestrator read local or remote images through native tool-result images; `tools/understand_image.py` lets the `openai_chat` orchestrator analyze a local path or image URL with one extra multimodal request. Both are controlled per protocol by the `/extra-tools` "Image input" switch, where the image-understanding processing model is also configured.
 - `system/updater.py` implements Windows/Linux in-app updates: platform asset selection, version checking, progress downloads, file-size and SHA256 verification, and standalone updater launch; macOS only prompts for a manual download.
 - `updater.py` is the Windows/Linux standalone transactional updater that replaces the complete onedir application, rolls back replacement failures, and prompts the user to restart manually after success.
 - `version.py` manages version number and update server URL configuration.
@@ -1263,7 +1263,7 @@ In the interactive CLI, you can type `/` to trigger quick commands (with auto-co
 |----------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
 | `/cmds`              | List all available commands and their descriptions                                                                                               |
 | `/models`            | Manage model configurations (add, edit, delete, switch, favorite; provider presets and connection test when adding)                               |
-| `/extra-tools`       | Open the extra-tools panel to enable/disable image tools (UnderstandImage / ViewImage) and choose UnderstandImage's processing model |
+| `/extra-tools`       | Open the extra-tools panel to configure whether image input is enabled (default on; protocol injects the matching image tool) and choose the image-understanding processing model |
 | `/mcp-view`          | View the MCP status overview and the currently loaded MCP tool list                                                                              |
 | `/mcp-restart`       | Restart the MCP background manager and reload configuration                                                                                      |
 | `/mcp-switch`        | Interactively toggle MCP services on/off, save changes to `.makecode/mcp_config.json` after confirmation, and attempt incremental enable/disable |

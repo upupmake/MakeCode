@@ -446,19 +446,19 @@ MakeCode 支持智能体在不确定时主动向用户提问，而非盲目猜�
 - 存在多种技术方案时让用户选择
 - 需要用户偏好或领域知识才能继续的决策
 
-### 2.19 图片工具：ViewImage / UnderstandImage（`tools/view_image.py`、`tools/understand_image.py`）
+### 2.19 图像输入：ViewImage / UnderstandImage（`tools/view_image.py`、`tools/understand_image.py`）
 
-MakeCode 根据当前模型的 `message_format` 选择图片工具：
+MakeCode 将图像输入作为默认开启的配置项：通过 `/extra-tools` 的「图像输入」开关控制是否注入图片工具；开启时根据当前模型的 `message_format` 注入对应工具，关闭后不再注入任何图片工具。具体工具为：
 
 - **`ViewImage`（`openai_responses` / `anthropic`）**：主智能体主动读取本地路径或网络图片，图片作为原生图片内容块出现在工具结果中，主模型可以直接查看；图片会复制到会话 `attachments/`，后续轮次及 `--load` 恢复仍可访问。
 - **`UnderstandImage`（`openai_chat`）**：Chat Completions 的 `role=tool` 消息只支持文本，因此保持独立多模态理解请求，只把文本结果作为工具输出返回，不把图片写回主对话历史。
 
 #### 核心功能
 
-- **协议感知暴露**：`openai_chat` 只暴露 `UnderstandImage`，`openai_responses` / `anthropic` 只暴露 `ViewImage`；两者都由 `/extra-tools` 的图片工具开关控制，默认开启，子智能体默认不继承
+- **协议感知注入**：图像输入默认开启；`openai_chat` 注入 `UnderstandImage`，`openai_responses` / `anthropic` 注入 `ViewImage`；通过 `/extra-tools` 的「图像输入」开关关闭后不再注入这两个工具，子智能体默认不继承
 - **参数与限制**：`ViewImage` 使用 `image_url`（单个或最多 4 个本地路径 / `http(s)` URL）；`UnderstandImage` 使用 `prompt` 和 `image_url`；均仅接受 gif / jpg/jpeg / png / webp，按图片内容识别类型，单图不超过 10 MiB
 - **三协议转换**：`openai_responses` 使用 `function_call_output.output` 的 `input_text` / `input_image` 数组；`anthropic` 使用 `tool_result.content` 的 `text` / `image` 块数组；跨协议投影到 `openai_chat` 时，`role=tool` 消息只保留文本占位符，图片投影到紧随工具结果后的 `user` 消息 `image_url` 中，不修改本地历史
-- **独立配置**：UnderstandImage 的额外处理模型通过 `/extra-tools` 指定；未指定时回退到当前主模型
+- **独立配置**：图像理解的处理模型通过 `/extra-tools` 指定；未指定时回退到当前主模型
 
 #### 使用场景
 
@@ -630,7 +630,7 @@ Agent/
 ├─ tools/
 │  ├─ todo.py               # 子智能体内部 Todo 管理工具
 │  ├─ ask_user.py            # Agent 主动向用户提问工具
-│  ├─ extra_tools.py         # 额外工具开关与处理模型配置
+│  ├─ extra_tools.py         # 图像输入开关与处理模型配置
 │  ├─ view_image.py          # 主 Agent 原生图片读取工具（Responses / Anthropic）
 │  └─ understand_image.py    # 主 Agent 图片理解工具（OpenAI Chat）
 ├─ utils/
@@ -785,7 +785,7 @@ flowchart TD
 - `system/models.py` 提供模型配置管理，支持多模型配置持久化、收藏与 `reasoning_effort` 设置。
 - `tools/todo.py` 供子智能体在多步骤任务中维护内部待办。
 - `tools/ask_user.py` 允许智能体在不确定时主动向用户提问，支持选项列表与自定义输入，基于 TUI 交互面板实现。
-- `tools/view_image.py` 让 `openai_responses` / `anthropic` 主智能体通过原生工具结果读取本地或网络图片；`tools/understand_image.py` 为 `openai_chat` 主智能体对本地路径或网络图片发起一次独立的多模态理解请求。两者通过 `/extra-tools` 开关控制，UnderstandImage 的处理模型也在该面板配置。
+- `tools/view_image.py` 让 `openai_responses` / `anthropic` 主智能体通过原生工具结果读取本地或网络图片；`tools/understand_image.py` 为 `openai_chat` 主智能体对本地路径或网络图片发起一次独立的多模态理解请求。两者由 `/extra-tools` 的「图像输入」开关按协议控制，图像理解的处理模型也在该面板配置。
 - `system/updater.py` 实现 Windows/Linux 应用内自动更新逻辑：平台资产选择、版本检查、带进度下载、大小与 SHA256 校验，并启动独立更新器；macOS 仅提示手动下载。
 - `updater.py` 是 Windows/Linux 独立事务更新器，在主程序退出后替换完整 onedir 应用，替换失败时回滚，成功后提示用户手动重新启动。
 - `version.py` 管理版本号与更新服务器地址配置。
@@ -1237,7 +1237,7 @@ headless 每轮请求前会执行与 TUI 相同的两层上下文压缩，并通
 |----------------------|----------------------------------------------------------------|
 | `/cmds`              | 列出所有的可用命令和功能描述                                                 |
 | `/models`            | 管理模型配置（添加、编辑、删除、切换、收藏；添加时可选服务商预设并测试连接）               |
-| `/extra-tools`       | 打开额外工具面板，开关图片工具（UnderstandImage / ViewImage）并指定 UnderstandImage 处理模型 |
+| `/extra-tools`       | 打开额外工具面板，设置是否开启图像输入（默认开启，按模型协议注入对应图片工具）并指定图像理解处理模型 |
 | `/mcp-view`          | 查看 MCP 状态总览，以及当前已加载的 MCP 工具列表                                  |
 | `/mcp-restart`       | 重新启动 MCP 后台管理器并重新加载配置                                          |
 | `/mcp-switch`        | 管理 MCP 服务启停、配置增删，并按服务启用或禁用工具；配置保存到 `.makecode/mcp_config.json` |

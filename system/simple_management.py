@@ -756,7 +756,7 @@ def manage_extra_tools(renderer: Any, values: dict[str, Any]) -> str | dict[str,
     while True:
         _header(renderer, "🔧 额外工具")
         renderer.write(
-            Text(f"图片工具（UnderstandImage / ViewImage）：{'已启用' if enabled else '已关闭'}")
+            Text(f"图像输入：{'已启用' if enabled else '已关闭'}")
         )
         renderer.write(Text(f"处理模型：{model_display}"))
         command = renderer.prompt("t=切换启用，m=选择模型，q=关闭")
@@ -768,9 +768,9 @@ def manage_extra_tools(renderer: Any, values: dict[str, Any]) -> str | dict[str,
             new_enabled = not enabled
             if set_understand_image_config(new_enabled, model_key):
                 enabled = new_enabled
-                renderer.notice(f"图片工具已{'启用' if enabled else '关闭'}。")
+                renderer.notice(f"图像输入已{'启用' if enabled else '关闭'}。")
             else:
-                renderer.notice("保存额外工具配置失败。")
+                renderer.notice("保存图像输入配置失败。")
             continue
 
         if command == "m":
@@ -804,7 +804,7 @@ def manage_extra_tools(renderer: Any, values: dict[str, Any]) -> str | dict[str,
                 model_display = options[selected_index]
                 renderer.notice(f"处理模型已设置为：{model_display}")
             else:
-                renderer.notice("保存额外工具配置失败。")
+                renderer.notice("保存图像输入配置失败。")
             continue
 
         renderer.notice("未知操作。")

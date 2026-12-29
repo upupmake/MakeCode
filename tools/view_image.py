@@ -107,7 +107,7 @@ async def view_image(
         return f"Error: Invalid arguments provided to ViewImage. {exc}"
 
     if not is_understand_image_enabled():
-        return "Error: ViewImage is disabled. Enable it in /extra-tools first."
+        return "Error: Image input is disabled. Enable it in /extra-tools first."
     if conversation_root is None:
         return "Error: No active conversation is available to store images."
 
