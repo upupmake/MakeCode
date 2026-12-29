@@ -157,6 +157,46 @@ async def test_load_local_jpg_without_eof_marker(tmp_path, monkeypatch):
     assert media_type == "image/jpeg"
 
 
+@pytest.mark.anyio
+async def test_understand_image_rejects_unsupported_url_scheme():
+    with pytest.raises(
+        ValueError,
+        match=r"image_url must be a local path or an http\(s\) URL",
+    ):
+        await load_image_for_understanding("ftp://example.com/photo.png")
+
+
+@pytest.mark.anyio
+async def test_understand_image_uses_understand_image_tool_name_for_safe_path(
+    tmp_path,
+    monkeypatch,
+):
+    path = tmp_path / "sample.png"
+    path.write_bytes(MIN_PNG)
+    seen_tool_names = []
+
+    def record_safe_path(value, tool_name=""):
+        seen_tool_names.append(tool_name)
+        return Path(value).resolve()
+
+    monkeypatch.setattr(understand_image, "safe_path", record_safe_path)
+    client = FakeVisionClient("ok")
+    with (
+        patch.object(understand_image, "is_understand_image_enabled", return_value=True),
+        patch.object(
+            understand_image,
+            "create_image_understanding_llm_client",
+            return_value=client,
+        ),
+        patch.object(understand_image, "close_async_llm_client", return_value=None),
+        patch.object(understand_image, "post_tui"),
+    ):
+        output = await understand_image_handler("What is this?", str(path))
+
+    assert output == "ok"
+    assert seen_tool_names == ["UnderstandImage"]
+
+
 def test_inline_image_blocks_convert_for_openai_and_anthropic():
     second = MIN_PNG + b"second"
     message = {

@@ -101,6 +101,7 @@ async def _load_images(
             data, media_type = await load_image_for_understanding(
                 image_url,
                 max_image_bytes=max_image_bytes,
+                tool_name="ViewImage",
             )
             total_bytes += len(data)
             if total_bytes > max_total_bytes:

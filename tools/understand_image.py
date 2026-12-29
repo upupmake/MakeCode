@@ -118,8 +118,13 @@ def _image_understanding_limits() -> tuple[int, int, int]:
     return image_input_limits(message_format)
 
 
-def _load_local_image(image_url: str, max_image_bytes: int) -> tuple[bytes, str]:
-    path = safe_path(image_url, "UnderstandImage")
+def _load_local_image(
+    image_url: str,
+    max_image_bytes: int,
+    *,
+    tool_name: str,
+) -> tuple[bytes, str]:
+    path = safe_path(image_url, tool_name)
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Image file not found: {image_url}")
     data = path.read_bytes()
@@ -162,13 +167,16 @@ async def load_image_for_understanding(
     image_url: str,
     *,
     max_image_bytes: int | None = None,
+    tool_name: str = "UnderstandImage",
 ) -> tuple[bytes, str]:
     if max_image_bytes is None:
         _, max_image_bytes, _ = image_input_limits(get_current_message_format())
     parsed = urlparse(image_url)
     if parsed.scheme in {"http", "https"}:
         return await _load_remote_image(image_url, max_image_bytes)
-    return _load_local_image(image_url, max_image_bytes)
+    if parsed.scheme and (parsed.netloc or parsed.scheme == "file"):
+        raise ValueError("image_url must be a local path or an http(s) URL")
+    return _load_local_image(image_url, max_image_bytes, tool_name=tool_name)
 
 
 async def _load_images_for_understanding(
@@ -184,6 +192,7 @@ async def _load_images_for_understanding(
             image = await load_image_for_understanding(
                 image_url,
                 max_image_bytes=max_image_bytes,
+                tool_name="UnderstandImage",
             )
             total_bytes += len(image[0])
             if total_bytes > max_total_bytes:

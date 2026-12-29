@@ -131,6 +131,29 @@ async def test_view_image_reports_errors_without_storing_images(tmp_path, png_fi
     assert not (conversation_root / "attachments").exists()
 
 
+@pytest.mark.anyio
+async def test_view_image_uses_view_image_tool_name_for_safe_path(
+    tmp_path,
+    png_file,
+    monkeypatch,
+):
+    seen_tool_names = []
+
+    def record_safe_path(path, tool_name=""):
+        seen_tool_names.append(tool_name)
+        return Path(path).resolve()
+
+    monkeypatch.setattr("tools.understand_image.safe_path", record_safe_path)
+    with patch.object(view_image, "is_understand_image_enabled", return_value=True):
+        output = await view_image_handler(
+            str(png_file),
+            conversation_root=tmp_path / "conversation",
+        )
+
+    assert isinstance(output, list)
+    assert seen_tool_names == ["ViewImage"]
+
+
 def test_view_image_tool_surface_follows_model_protocol(monkeypatch):
     import main as main_module
 
