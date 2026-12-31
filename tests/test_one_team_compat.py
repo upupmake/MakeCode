@@ -17,7 +17,7 @@ from tools.understand_image import UnderstandImage
 from tools.view_image import ViewImage
 from utils.common import FileCreate, FileEdit, FileRead, RunTerminalCommand
 from utils.conversations import ConversationStore
-from utils.tasks import TaskManager, UpdateTasksStatus
+from utils.tasks import CreateTasks, DeleteTasks, TaskManager, UpdateTasks
 from utils.tool_aliases import resolve_tool_name
 from utils.tool_validation import (
     ToolArgumentValidationError,
@@ -228,20 +228,27 @@ def test_is_tool_error_output_recognizes_mcp_and_terminal_error_statuses():
     assert not is_tool_error_output("normal output")
 
 
-def test_update_tasks_status_empty_list_is_noop(tmp_path):
-    assert validate_builtin_tool_arguments(
-        "UpdateTasksStatus",
-        {"tasks": []},
-        UpdateTasksStatus,
-    ) == {"tasks": []}
+def test_new_task_tools_validate_empty_lists_strictly(tmp_path):
     manager = TaskManager(tmp_path / "conv_test", "conv_test")
     manager.persist = False
-    assert manager.update_tasks_status([]) == []
+    with pytest.raises(ValueError, match=r"CreateTasks: tasks must contain at least one task\."):
+        manager.create_tasks([])
+    with pytest.raises(ValueError, match=r"UpdateTasks: tasks must contain at least one update\."):
+        manager.update_tasks([])
+    with pytest.raises(ValueError, match=r"DeleteTasks: task_ids must contain at least one task ID\."):
+        manager.delete_tasks([])
+    for tool_name, payload, model in (
+        ("CreateTasks", {"tasks": []}, CreateTasks),
+        ("UpdateTasks", {"tasks": []}, UpdateTasks),
+        ("DeleteTasks", {"task_ids": []}, DeleteTasks),
+    ):
+        with pytest.raises(ToolArgumentValidationError):
+            validate_builtin_tool_arguments(tool_name, payload, model)
     with pytest.raises(ToolArgumentValidationError):
         validate_builtin_tool_arguments(
-            "UpdateTasksStatus",
+            "UpdateTasks",
             {"tasks": [], "extra": True},
-            UpdateTasksStatus,
+            UpdateTasks,
         )
 
 

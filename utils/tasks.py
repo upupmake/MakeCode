@@ -1,22 +1,57 @@
+import copy
 import json
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from rich.text import Text
 
-from init import log_error_traceback
 from utils.conversations import SCHEMA_VERSION, TASK_PLAN_FILE
-from utils.hitl import check_permission
 from utils.tool_validation import ToolArgumentsModel, build_tool_definitions
 
 VALID_STATUS = {
     "pending",
     "completed",
 }
+
+
+def _parse_depend_on_value(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            value = value.strip()
+            if not value:
+                return value
+            parsed = json.loads(value)
+            if isinstance(parsed, list):
+                value = parsed
+            else:
+                return value
+        except json.JSONDecodeError:
+            pass
+
+    if isinstance(value, list):
+        result = []
+        for item in value:
+            if isinstance(item, str):
+                try:
+                    item_parsed = json.loads(item.strip())
+                    if isinstance(item_parsed, dict):
+                        item = item_parsed
+                except json.JSONDecodeError:
+                    pass
+            if isinstance(item, dict):
+                if "task_id" in item:
+                    result.append(str(item["task_id"]))
+                elif "id" in item:
+                    result.append(str(item["id"]))
+                else:
+                    result.append(str(item))
+            elif item is not None:
+                result.append(str(item))
+        return result
+    return value
 
 
 class TaskToCreate(ToolArgumentsModel):
@@ -27,50 +62,28 @@ class TaskToCreate(ToolArgumentsModel):
         default="", description="Optional detailed description for the task."
     )
     depend_on: list[str] = Field(
-        default_factory=list, description="IDs of tasks this task depends on."
+        default_factory=list,
+        description=(
+            "Dependencies for this task. Use an existing task ID or the subject of "
+            "another task in the same CreateTasks batch (mapped to its new ID)."
+        ),
     )
     status: Literal["pending", "completed"] = Field(
         default="pending", description="Initial task status."
     )
 
+    @field_validator("subject")
+    @classmethod
+    def strip_subject(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("subject must not be empty")
+        return value
+
     @field_validator("depend_on", mode="before")
     @classmethod
-    def parse_stringified_deps(cls, v: Any) -> Any:
-        if isinstance(v, str):
-            try:
-                v = v.strip()
-                if not v:
-                    return v
-                parsed = json.loads(v)
-                if isinstance(parsed, list):
-                    v = parsed
-                else:
-                    return v
-            except json.JSONDecodeError:
-                pass
-
-        if isinstance(v, list):
-            res = []
-            for item in v:
-                if isinstance(item, str):
-                    try:
-                        item_parsed = json.loads(item.strip())
-                        if isinstance(item_parsed, dict):
-                            item = item_parsed
-                    except json.JSONDecodeError:
-                        pass
-
-                if isinstance(item, dict):
-                    if "task_id" in item:
-                        res.append(str(item["task_id"]))
-                    elif "id" in item:
-                        res.append(str(item["id"]))
-                    else:
-                        res.append(str(item))
-                elif item is not None:
-                    res.append(str(item))
-            return res
-        return v
+    def parse_stringified_deps(cls, value: Any) -> Any:
+        return _parse_depend_on_value(value)
 
 
 class CreateTasks(ToolArgumentsModel):
@@ -80,10 +93,11 @@ class CreateTasks(ToolArgumentsModel):
     CONSTRAINTS:
     - `tasks` must contain at least one task.
     - Each `subject` is required and cannot be empty.
-    - `depend_on` can only reference task IDs that existed before this call; tasks
-      created in the same batch do not have IDs yet and cannot depend on each other here.
-    - To add dependencies among tasks from the same batch, create them first, then call
-      UpdateTasksDependencies with their assigned IDs.
+    - Tasks created in the same batch do not have IDs yet; do NOT invent or guess IDs
+      for them in `depend_on`.
+    - `depend_on` may reference an existing task ID, or the `subject` of another task
+      in this same CreateTasks batch (mapped to its newly assigned ID).
+    - Recommended: create tasks first, then call UpdateTasks to set or adjust dependencies.
     - MUST NOT create tasks that edit the same file without topology ordering.
     """
 
@@ -92,152 +106,123 @@ class CreateTasks(ToolArgumentsModel):
     )
 
 
-class TaskStatusUpdate(ToolArgumentsModel):
+class TaskUpdate(ToolArgumentsModel):
     task_id: str = Field(..., min_length=1, description="Target task ID.")
-    status: Literal["pending", "completed"] = Field(
-        ..., description="New status for the task."
+    subject: str | None = Field(
+        default=None, min_length=1, description="New task title, if changing."
+    )
+    description: str | None = Field(
+        default=None, description="New detailed description, if changing."
+    )
+    status: Literal["pending", "completed"] | None = Field(
+        default=None, description="New status, if changing."
+    )
+    depend_on: list[str] | None = Field(
+        default=None,
+        description="New full dependency ID list, if changing.",
     )
 
+    @field_validator("task_id")
+    @classmethod
+    def strip_task_id(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("task_id must not be empty")
+        return value
 
-class UpdateTasksStatus(ToolArgumentsModel):
-    """
-    Update one or more task statuses atomically.
-    Constraints:
-    - `tasks` must contain at least one update
-    - every task must exist and occur only once
-    - each status must be one of pending/completed
-    """
-
-    tasks: list[TaskStatusUpdate] = Field(
-        ..., min_length=1, description="Task status updates."
-    )
-
-
-class TaskDependenciesUpdate(ToolArgumentsModel):
-    task_id: str = Field(..., min_length=1, description="Target task ID.")
-    depend_on: list[str] = Field(
-        default_factory=list, description="New full dependency list."
-    )
+    @field_validator("subject")
+    @classmethod
+    def strip_optional_subject(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("subject must not be empty")
+        return value
 
     @field_validator("depend_on", mode="before")
     @classmethod
-    def parse_stringified_deps(cls, v: Any) -> Any:
-        if isinstance(v, str):
-            try:
-                v = v.strip()
-                if not v:
-                    return v
-                parsed = json.loads(v)
-                if isinstance(parsed, list):
-                    v = parsed
-                else:
-                    return v
-            except json.JSONDecodeError:
-                pass
+    def parse_stringified_deps(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        return _parse_depend_on_value(value)
 
-        if isinstance(v, list):
-            res = []
-            for item in v:
-                if isinstance(item, str):
-                    try:
-                        item_parsed = json.loads(item.strip())
-                        if isinstance(item_parsed, dict):
-                            item = item_parsed
-                    except json.JSONDecodeError:
-                        pass
-
-                if isinstance(item, dict):
-                    if "task_id" in item:
-                        res.append(str(item["task_id"]))
-                    elif "id" in item:
-                        res.append(str(item["id"]))
-                    else:
-                        res.append(str(item))
-                elif item is not None:
-                    res.append(str(item))
-            return res
-        return v
+    @model_validator(mode="after")
+    def require_at_least_one_change(self) -> "TaskUpdate":
+        if (
+            self.subject is None
+            and self.description is None
+            and self.status is None
+            and self.depend_on is None
+        ):
+            raise ValueError(
+                "must change at least one of subject, description, status, depend_on"
+            )
+        return self
 
 
-class UpdateTasksDependencies(ToolArgumentsModel):
+class UpdateTasks(ToolArgumentsModel):
     """
-    Rewrite one or more task dependency lists atomically.
-    Constraints:
-    - `tasks` must contain at least one update
-    - every task must exist and occur only once
-    - all dependencies must exist
-    - tasks cannot depend on themselves
-    - all updates together must pass topology validation
+    Update one or more tasks atomically.
+    Each item must exist, occur only once, and change at least one of:
+    subject, description, status, depend_on.
     """
 
-    tasks: list[TaskDependenciesUpdate] = Field(
-        ..., min_length=1, description="Task dependency updates."
+    tasks: list[TaskUpdate] = Field(
+        ..., min_length=1, description="Task updates."
     )
 
 
-class TaskContentUpdate(ToolArgumentsModel):
-    task_id: str = Field(..., min_length=1, description="Target task ID.")
-    subject: str = Field(..., min_length=1, description="New task title, concise and action-oriented.")
-    description: str = Field(default="", description="New detailed description for the task.")
-
-
-class UpdateTasksContent(ToolArgumentsModel):
+class DeleteTasks(ToolArgumentsModel):
     """
-    Update one or more task subjects and descriptions atomically.
-    Constraints:
-    - `tasks` must contain at least one update
-    - every task must exist and occur only once
-    - subjects cannot be empty
+    Delete one or more explicitly listed tasks by ID.
+
+    CONSTRAINTS:
+    - `task_ids` must contain at least one existing task ID.
+    - No automatic cascade: if a remaining task depends on a deleted task, the
+      entire call fails and lists the blocking tasks.
+    - Include every dependent task you want to delete in `task_ids` explicitly.
+    - To delete all tasks, pass all task IDs from GetTasks explicitly.
     """
 
-    tasks: list[TaskContentUpdate] = Field(
-        ..., min_length=1, description="Task content updates."
-    )
-
-
-class DeleteAllTasks(ToolArgumentsModel):
-    """
-    DANGER: Delete ALL tasks in the current topology plan.
-    Use this ONLY when you need to completely restart the planning phase from scratch.
-    You MUST provide confirm=True to execute this action.
-    """
-    confirm: bool = Field(
+    task_ids: list[str] = Field(
         ...,
-        description="Must be set to True to confirm the deletion of all tasks."
+        min_length=1,
+        description=(
+            "Task IDs to delete explicitly. If another remaining task depends on any "
+            "of them, the call fails; add those dependent task IDs explicitly too."
+        ),
     )
 
 
-class GetRunnableTasks(ToolArgumentsModel):
+class GetTasks(ToolArgumentsModel):
     """
-    Get current runnable frontier tasks.
-    Runnable means:
-    - status is `pending`
-    - all dependencies are `completed`
-    - completed tasks are excluded from topology consideration
-    Usage rule:
-    - Call this immediately before DelegateTasks and only delegate tasks returned here.
+    Read the current task plan.
+
+    - Default (`runnable_only=false`): returns the full task table with summary,
+      columns, and all rows.
+    - `runnable_only=true`: returns only the current runnable frontier: pending tasks
+      whose dependencies are all completed.
     """
 
-
-class GetTaskTable(ToolArgumentsModel):
-    """
-    Get LLM-friendly detailed task table.
-    Returns a compact structured payload with summary + rows,
-    designed for direct model context consumption.
-    """
+    runnable_only: bool = Field(
+        default=False,
+        description="If true, return only currently runnable tasks.",
+    )
 
 
 class TaskManager:
     """
     Agent-facing topology task manager.
-    Per-task APIs:
+    Write APIs:
       1) create_tasks
-      2) update_tasks_status
-      3) update_tasks_dependencies
+      2) update_tasks
+      3) delete_tasks
       4) get_task
     Manager APIs:
-      5) get_runnable_tasks
-      6) get_task_table
+      5) get_tasks
+      6) get_runnable_tasks
+      7) get_task_table
     """
 
     def __init__(
@@ -342,13 +327,9 @@ class TaskManager:
             raise ValueError(f"Task {task_id} not found")
         return tid
 
-    def _ensure_tasks_exist(self, task_ids: Sequence[str | int]) -> list[str]:
-        # Filter out empty strings that LLM might mistakenly pass
-        ids = [self._id_str(x).strip() for x in task_ids if self._id_str(x).strip()]
-        missing = [x for x in ids if x not in self._data["tasks"]]
-        if missing:
-            raise ValueError(f"Tasks not found: {missing}")
-        return ids
+    def _available_ids_text(self) -> str:
+        ids = sorted(self._data["tasks"].keys(), key=self._id_sort_key)
+        return ", ".join(ids) if ids else "(none)"
 
     def _task(self, task_id: str | int) -> dict[str, Any]:
         return self._data["tasks"][self._ensure_task_exists(task_id)]
@@ -377,7 +358,7 @@ class TaskManager:
         # Check for self-dependency
         for tid in active:
             if tid in tasks[tid].get("depend_on", []):
-                raise ValueError(f"Task {tid} cannot depend on itself")
+                raise ValueError(f"task '{tid}' cannot depend on itself")
 
         indegree = dict.fromkeys(active, 0)
         graph: dict[str, list[str]] = defaultdict(list)
@@ -406,166 +387,275 @@ class TaskManager:
             cycle_nodes = sorted(
                 [tid for tid, deg in indegree.items() if deg > 0], key=self._id_sort_key
             )
-            raise ValueError(f"Cycle detected among active tasks: {cycle_nodes}")
+            raise ValueError(
+                f"dependency cycle detected among active tasks: {cycle_nodes}"
+            )
+
+    def _validate_completed_dependencies(self) -> None:
+        tasks = self._data["tasks"]
+        for tid in sorted(tasks.keys(), key=self._id_sort_key):
+            task = tasks[tid]
+            if task["status"] != "completed":
+                continue
+            incomplete = [
+                dep
+                for dep in task.get("depend_on", [])
+                if dep in tasks and tasks[dep]["status"] != "completed"
+            ]
+            if incomplete:
+                deps_text = ", ".join(repr(dep) for dep in incomplete)
+                raise ValueError(
+                    f"cannot complete task '{tid}': dependencies {deps_text} are not completed"
+                )
 
     # -------- Per-task APIs --------
     def create_tasks(self, tasks: Any, **kwargs) -> list[dict[str, Any]]:
+        if not isinstance(tasks, list) or not tasks:
+            raise ValueError("CreateTasks: tasks must contain at least one task.")
         try:
-            validated_model = CreateTasks.model_validate({"tasks": tasks})
-            validated_tasks = validated_model.tasks
-            prepared_tasks = []
-            next_id = self._data["next_id"]
-            for offset, item in enumerate(validated_tasks):
-                self._validate_status(item.status)
-                dep_ids = self._ensure_tasks_exist(item.depend_on)
-                task_id = str(next_id + offset)
-                if task_id in dep_ids:
-                    raise ValueError("Task cannot depend on itself")
-                prepared_tasks.append({
-                    "id": task_id,
-                    "subject": item.subject,
-                    "description": item.description,
-                    "status": item.status,
-                    "depend_on": sorted(set(dep_ids), key=self._id_sort_key),
-                })
+            validated_tasks = CreateTasks.model_validate({"tasks": tasks}).tasks
         except Exception as exc:
-            log_error_traceback("CreateTasks validation", exc)
-            raise ValueError(f"CreateTasks parameters invalid: {exc}") from exc
+            raise ValueError(f"CreateTasks: invalid arguments: {exc}") from exc
+
+        next_id = self._data["next_id"]
+        existing_ids = set(self._data["tasks"].keys())
+        batch_ids = [
+            str(next_id + offset) for offset in range(len(validated_tasks))
+        ]
+        batch_subjects: dict[str, list[str]] = defaultdict(list)
+        for item, task_id in zip(validated_tasks, batch_ids, strict=True):
+            batch_subjects[item.subject].append(task_id)
+
+        prepared_tasks: list[dict[str, Any]] = []
+        for item, task_id in zip(validated_tasks, batch_ids, strict=True):
+            subject = item.subject.strip()
+            dep_ids: list[str] = []
+            for raw_dep in item.depend_on:
+                dep = str(raw_dep).strip()
+                if not dep:
+                    raise ValueError(
+                        f"CreateTasks: task '{subject}' has an empty dependency ID."
+                    )
+                if dep in existing_ids:
+                    resolved_dep = dep
+                elif dep in batch_subjects:
+                    matches = batch_subjects[dep]
+                    if len(matches) > 1:
+                        raise ValueError(
+                            f"CreateTasks: depend_on '{dep}' for task '{subject}' "
+                            "matches multiple tasks in this batch. Use unique subjects "
+                            "or create tasks first, then use UpdateTasks to set dependencies."
+                        )
+                    resolved_dep = matches[0]
+                else:
+                    raise ValueError(
+                        f"CreateTasks: task '{subject}' depends on unknown task "
+                        f"'{dep}'. Use an existing task ID or the subject of another "
+                        "task in the same CreateTasks batch; create tasks first and "
+                        "use UpdateTasks if unsure."
+                    )
+                if resolved_dep == task_id:
+                    raise ValueError(
+                        f"CreateTasks: task '{subject}' cannot depend on itself."
+                    )
+                dep_ids.append(resolved_dep)
+            prepared_tasks.append({
+                "id": task_id,
+                "subject": subject,
+                "description": item.description,
+                "status": item.status,
+                "depend_on": sorted(set(dep_ids), key=self._id_sort_key),
+            })
 
         for task in prepared_tasks:
             self._data["tasks"][task["id"]] = task
-        self._data["next_id"] += len(prepared_tasks)
+        self._data["next_id"] = next_id + len(prepared_tasks)
 
         try:
             self._validate_topology()
-        except ValueError:
+            self._validate_completed_dependencies()
+        except ValueError as exc:
             for task in prepared_tasks:
-                del self._data["tasks"][task["id"]]
-            self._data["next_id"] -= len(prepared_tasks)
-            raise
+                self._data["tasks"].pop(task["id"], None)
+            self._data["next_id"] = next_id
+            raise ValueError(f"CreateTasks: {exc}") from exc
 
         self._save()
-        return prepared_tasks
+        return [copy.deepcopy(self._data["tasks"][task["id"]]) for task in prepared_tasks]
 
-    def update_tasks_status(self, tasks: Any, **kwargs) -> list[dict[str, Any]]:
-        if isinstance(tasks, list) and not tasks:
-            return []
+    def update_tasks(self, tasks: Any, **kwargs) -> list[dict[str, Any]]:
+        if not isinstance(tasks, list) or not tasks:
+            raise ValueError("UpdateTasks: tasks must contain at least one update.")
         try:
-            validated_model = UpdateTasksStatus.model_validate({"tasks": tasks})
-            updates = validated_model.tasks
-            task_ids = self._ensure_tasks_exist(
-                [self._id_str(item.task_id) for item in updates]
+            updates = UpdateTasks.model_validate({"tasks": tasks}).tasks
+        except Exception as exc:
+            raise ValueError(f"UpdateTasks: invalid arguments: {exc}") from exc
+
+        task_ids = [item.task_id for item in updates]
+        seen_ids: set[str] = set()
+        for task_id in task_ids:
+            if task_id in seen_ids:
+                raise ValueError(
+                    f"UpdateTasks: task_id '{task_id}' appears more than once in this call."
+                )
+            seen_ids.add(task_id)
+        missing = [tid for tid in task_ids if tid not in self._data["tasks"]]
+        if missing:
+            missing_text = ", ".join(repr(tid) for tid in missing)
+            raise ValueError(
+                f"UpdateTasks: task ID(s) {missing_text} not found. "
+                f"Available task IDs: {self._available_ids_text()}."
             )
-            if len(task_ids) != len(updates):
-                raise ValueError("task_id cannot be empty")
-            if len(task_ids) != len(set(task_ids)):
-                raise ValueError("Each task_id can only occur once")
-        except Exception as exc:
-            log_error_traceback("UpdateTasksStatus validation", exc)
-            raise ValueError(f"UpdateTasksStatus parameters invalid: {exc}") from exc
 
-        old_statuses = {
-            task_id: self._data["tasks"][task_id]["status"] for task_id in task_ids
-        }
-        for item in updates:
-            self._data["tasks"][self._id_str(item.task_id)]["status"] = item.status
-
-        try:
-            for task_id in task_ids:
-                task = self._data["tasks"][task_id]
-                if task["status"] != "completed":
-                    continue
-                incomplete = [
-                    dep for dep in task.get("depend_on", [])
-                    if self._data["tasks"][dep]["status"] != "completed"
-                ]
-                if incomplete:
-                    raise ValueError(
-                        f"Cannot complete task '{task_id}': "
-                        f"dependencies {incomplete} are not completed."
-                    )
-        except ValueError:
-            for task_id, status in old_statuses.items():
-                self._data["tasks"][task_id]["status"] = status
-            raise
-
-        self._save()
-        return [self._data["tasks"][task_id] for task_id in task_ids]
-
-    def update_tasks_dependencies(self, tasks: Any, **kwargs) -> list[dict[str, Any]]:
-        try:
-            updates = UpdateTasksDependencies.model_validate({"tasks": tasks}).tasks
-            task_ids = self._ensure_tasks_exist([item.task_id for item in updates])
-            if len(task_ids) != len(updates):
-                raise ValueError("task_id cannot be empty")
-            if len(task_ids) != len(set(task_ids)):
-                raise ValueError("Each task_id can only occur once")
-            prepared = []
-            for item, task_id in zip(updates, task_ids, strict=True):
-                dep_ids = self._ensure_tasks_exist(item.depend_on)
-                if task_id in dep_ids:
-                    raise ValueError(f"Task {task_id} cannot depend on itself")
-                prepared.append((task_id, sorted(set(dep_ids), key=self._id_sort_key)))
-        except Exception as exc:
-            log_error_traceback("UpdateTasksDependencies validation", exc)
-            raise ValueError(f"UpdateTasksDependencies parameters invalid: {exc}") from exc
-
-        old_dependencies = {
-            task_id: self._data["tasks"][task_id].get("depend_on", [])
+        old_state = {
+            task_id: copy.deepcopy(self._data["tasks"][task_id])
             for task_id in task_ids
         }
-        for task_id, depend_on in prepared:
-            self._data["tasks"][task_id]["depend_on"] = depend_on
-
         try:
+            for item, task_id in zip(updates, task_ids, strict=True):
+                task = self._data["tasks"][task_id]
+                if item.subject is not None:
+                    task["subject"] = item.subject.strip()
+                if item.description is not None:
+                    task["description"] = item.description
+                if item.status is not None:
+                    self._validate_status(item.status)
+                    task["status"] = item.status
+                if item.depend_on is not None:
+                    dep_ids: list[str] = []
+                    for raw_dep in item.depend_on:
+                        dep = str(raw_dep).strip()
+                        if not dep:
+                            raise ValueError(
+                                f"UpdateTasks: task '{task_id}' has an empty dependency ID."
+                            )
+                        if dep not in self._data["tasks"]:
+                            raise ValueError(
+                                f"UpdateTasks: task '{task_id}' depends on unknown task "
+                                f"'{dep}'. Available task IDs: {self._available_ids_text()}."
+                            )
+                        if dep == task_id:
+                            raise ValueError(
+                                f"UpdateTasks: task '{task_id}' cannot depend on itself."
+                            )
+                        dep_ids.append(dep)
+                    task["depend_on"] = sorted(
+                        set(dep_ids), key=self._id_sort_key
+                    )
             self._validate_topology()
-        except ValueError:
-            for task_id, depend_on in old_dependencies.items():
-                self._data["tasks"][task_id]["depend_on"] = depend_on
-            raise
+            self._validate_completed_dependencies()
+        except ValueError as exc:
+            for task_id, old_task in old_state.items():
+                self._data["tasks"][task_id] = old_task
+            message = str(exc)
+            if message.startswith("UpdateTasks:"):
+                raise
+            raise ValueError(f"UpdateTasks: {message}") from exc
 
         self._save()
-        return [self._data["tasks"][task_id] for task_id in task_ids]
+        return [
+            copy.deepcopy(self._data["tasks"][task_id]) for task_id in task_ids
+        ]
+
+    def delete_tasks(self, task_ids: Any, **kwargs) -> dict[str, Any]:
+        if not isinstance(task_ids, list) or not task_ids:
+            raise ValueError(
+                "DeleteTasks: task_ids must contain at least one task ID."
+            )
+        try:
+            validated_ids = DeleteTasks.model_validate(
+                {"task_ids": task_ids}
+            ).task_ids
+        except Exception as exc:
+            raise ValueError(f"DeleteTasks: invalid arguments: {exc}") from exc
+
+        normalized: list[str] = []
+        seen_ids: set[str] = set()
+        for raw_id in validated_ids:
+            task_id = str(raw_id).strip()
+            if not task_id:
+                raise ValueError(
+                    "DeleteTasks: task_ids must not contain empty task IDs."
+                )
+            if task_id in seen_ids:
+                raise ValueError(
+                    f"DeleteTasks: task_id '{task_id}' appears more than once in this call."
+                )
+            seen_ids.add(task_id)
+            normalized.append(task_id)
+
+        missing = [tid for tid in normalized if tid not in self._data["tasks"]]
+        if missing:
+            if len(missing) == 1:
+                missing_text = f"task '{missing[0]}' not found"
+            else:
+                missing_text = (
+                    "tasks "
+                    + ", ".join(repr(tid) for tid in missing)
+                    + " not found"
+                )
+            raise ValueError(
+                f"DeleteTasks: {missing_text}. "
+                f"Available task IDs: {self._available_ids_text()}."
+            )
+
+        deleted_set = set(normalized)
+        tasks = self._data["tasks"]
+        direct_missing: dict[str, list[str]] = {}
+        for tid, task in tasks.items():
+            if tid in deleted_set:
+                continue
+            missing_deps = [
+                dep
+                for dep in task.get("depend_on", [])
+                if dep in deleted_set
+            ]
+            if missing_deps:
+                direct_missing[tid] = missing_deps
+        blocking = set(direct_missing)
+        changed = True
+        while changed:
+            changed = False
+            for tid, task in tasks.items():
+                if tid in deleted_set or tid in blocking:
+                    continue
+                if any(dep in blocking for dep in task.get("depend_on", [])):
+                    blocking.add(tid)
+                    changed = True
+        if blocking:
+            details = []
+            for tid in sorted(blocking, key=self._id_sort_key):
+                task = tasks[tid]
+                deps = [
+                    dep
+                    for dep in task.get("depend_on", [])
+                    if dep in deleted_set or dep in blocking
+                ]
+                deps_text = ", ".join(repr(dep) for dep in deps)
+                details.append(
+                    f"task '{tid}' ({task.get('subject', '')}) depends on {deps_text}"
+                )
+            requested_text = ", ".join(repr(tid) for tid in normalized)
+            raise ValueError(
+                f"DeleteTasks: cannot delete task(s) {requested_text}; remaining "
+                f"task(s) would have missing dependencies: {'; '.join(details)}. "
+                "Include all dependent tasks in task_ids explicitly; no automatic "
+                "cascade is performed."
+            )
+
+        removed = {tid: self._data["tasks"].pop(tid) for tid in normalized}
+        try:
+            self._validate_topology()
+            self._validate_completed_dependencies()
+        except ValueError as exc:
+            self._data["tasks"].update(removed)
+            raise ValueError(f"DeleteTasks: {exc}") from exc
+
+        self._save()
+        return {"deleted_ids": normalized}
 
     def get_task(self, task_id: str | int, **kwargs) -> dict[str, Any]:
         return self._task(task_id)
-
-    def update_tasks_content(self, tasks: Any, **kwargs) -> list[dict[str, Any]]:
-        try:
-            updates = UpdateTasksContent.model_validate({"tasks": tasks}).tasks
-            task_ids = self._ensure_tasks_exist([item.task_id for item in updates])
-            if len(task_ids) != len(updates):
-                raise ValueError("task_id cannot be empty")
-            if len(task_ids) != len(set(task_ids)):
-                raise ValueError("Each task_id can only occur once")
-            subjects = [item.subject.strip() for item in updates]
-            if any(not subject for subject in subjects):
-                raise ValueError("Task subject cannot be empty")
-        except Exception as exc:
-            log_error_traceback("UpdateTasksContent validation", exc)
-            raise ValueError(f"UpdateTasksContent parameters invalid: {exc}") from exc
-
-        for item, task_id, subject in zip(updates, task_ids, subjects, strict=True):
-            task = self._data["tasks"][task_id]
-            task["subject"] = subject
-            task["description"] = item.description
-        self._save()
-        return [self._data["tasks"][task_id] for task_id in task_ids]
-
-    def delete_all_tasks(self, confirm: bool = False, **kwargs) -> dict[str, Any]:
-        if not confirm:
-            raise ValueError("DANGER: Deletion aborted. You must explicitly pass confirm=True to delete all tasks.")
-
-        allowed, reason = check_permission("tool", "DeleteAllTasks",
-                                           "WARNING: Attempting to delete ALL tasks in the topology plan.")
-        if not allowed:
-            return {"status": "error", "message": f"User Denied Execution. Reason: {reason}"}
-
-        self._data["tasks"] = {}
-        self._data["next_id"] = 1
-
-        self._save()
-        return {"status": "success", "message": "All tasks have been permanently deleted."}
 
     # -------- Manager APIs --------
     def get_runnable_tasks(self, **kwargs) -> list[dict[str, Any]]:
@@ -621,6 +711,15 @@ class TaskManager:
             ],
             "rows": rows,
         }
+
+    def get_tasks(
+        self,
+        runnable_only: bool = False,
+        **kwargs,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        if runnable_only:
+            return self.get_runnable_tasks()
+        return self.get_task_table()
 
 
 def render_task_pane() -> None:
@@ -708,12 +807,9 @@ def refresh_workspace_paths() -> None:
 
 TOOLS, TASK_MANAGER_TOOL_MODELS = build_tool_definitions(
     CreateTasks,
-    UpdateTasksContent,
-    UpdateTasksStatus,
-    UpdateTasksDependencies,
-    DeleteAllTasks,
-    GetRunnableTasks,
-    GetTaskTable,
+    UpdateTasks,
+    DeleteTasks,
+    GetTasks,
 )
 
 
@@ -722,8 +818,10 @@ TASK_MANAGER_NAMESPACE = {
     "name": "TaskManager",
     "description": (
         "Task topology planning and execution state tools. "
-        "Recommended flow: CreateTasks -> UpdateTasksDependencies -> GetRunnableTasks -> DelegateTasks "
+        "Recommended flow: CreateTasks -> UpdateTasks -> GetTasks(runnable_only=true) -> DelegateTasks "
         "(DelegateTasks lives in Team tools and should only receive runnable task IDs). "
+        "Use existing task IDs or subjects of tasks in the same CreateTasks batch in depend_on; "
+        "never invent IDs for tasks that do not exist yet. "
         "MUST NOT put tasks that edit the same file in the same batch — if multiple tasks need to edit the same file, "
         "establish explicit topology dependencies (via depend_on) so they execute sequentially."
     ),
@@ -738,10 +836,7 @@ TASK_MANAGER_TOOLS = [
 # module-level instance (e.g. when a title becomes available) is picked up.
 TASK_MANAGER_TOOLS_HANDLERS = {
     "CreateTasks": lambda **kw: TASK_MANAGER.create_tasks(**kw),
-    "UpdateTasksContent": lambda **kw: TASK_MANAGER.update_tasks_content(**kw),
-    "UpdateTasksStatus": lambda **kw: TASK_MANAGER.update_tasks_status(**kw),
-    "UpdateTasksDependencies": lambda **kw: TASK_MANAGER.update_tasks_dependencies(**kw),
-    "DeleteAllTasks": lambda **kw: TASK_MANAGER.delete_all_tasks(**kw),
-    "GetRunnableTasks": lambda **kw: TASK_MANAGER.get_runnable_tasks(**kw),
-    "GetTaskTable": lambda **kw: TASK_MANAGER.get_task_table(**kw),
+    "UpdateTasks": lambda **kw: TASK_MANAGER.update_tasks(**kw),
+    "DeleteTasks": lambda **kw: TASK_MANAGER.delete_tasks(**kw),
+    "GetTasks": lambda **kw: TASK_MANAGER.get_tasks(**kw),
 }

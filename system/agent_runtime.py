@@ -81,10 +81,8 @@ _HEARTBEAT_INTERVAL = 15.0
 _TOOL_PROGRESS_INTERVAL = 0.1
 _TASK_MUTATION_TOOLS = frozenset({
     "CreateTasks",
-    "UpdateTasksContent",
-    "UpdateTasksStatus",
-    "UpdateTasksDependencies",
-    "DeleteAllTasks",
+    "UpdateTasks",
+    "DeleteTasks",
 })
 _NOTIFICATION_VERSION = 1
 _NOTIFICATION_INTENTS = frozenset({"decision", "todo", "fyi"})

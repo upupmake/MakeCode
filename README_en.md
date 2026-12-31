@@ -107,7 +107,7 @@ Implementation details:
 
 - **Fine-Grained File-Level Locks**: Multi-agent concurrent read/write uses per-file `RLock` instead of a global lock, improving concurrency performance.
 - **Atomic Batch Editing**: `FileEdit` matches all blocks in order against one snapshot. Only a unique sequence with no conflicting changes is applied. The atomic replacement preserves line endings, trailing-newline state, BOM, and file mode. If matching fails, the entire batch is rejected without writing.
-- **Transactional Dependency Rollback**: `UpdateTasksDependencies` automatically rolls back the entire update batch on
+- **Transactional Task Updates**: `UpdateTasks` automatically rolls back the entire update batch on
   topology validation failure, maintaining data consistency.
 
 ### 2.5 Human-In-The-Loop (HITL) Interceptor
@@ -133,32 +133,29 @@ interception mechanism:
 
 TaskManager provides:
 
-- `CreateTasks` (creates tasks in batches from a list)
-- `UpdateTasksStatus` (updates task statuses in batches from a list)
-- `UpdateTasksDependencies` (atomically updates task dependencies from a list)
-- `UpdateTasksContent` (updates task subjects and descriptions from a list)
-- `DeleteAllTasks` (with forced safety confirmation)
-- `GetRunnableTasks`
-- `GetTaskTable`
+- `CreateTasks` (creates tasks in batches from a list; `depend_on` accepts existing task IDs or subjects from the same creation batch, mapped to IDs)
+- `UpdateTasks` (atomically updates task subjects, descriptions, statuses, and dependencies from a list)
+- `DeleteTasks` (deletes only the explicitly listed `task_ids`; no automatic cascade, and fails if any remaining task still depends on a deleted task)
+- `GetTasks` (returns the full task table by default; `runnable_only=true` returns the current runnable frontier)
 
 Key characteristics:
 
 - Task states: `pending` / `completed`
-- Batch creation, content, status, and dependency updates validate the entire batch first and leave no partial changes on failure
+- Batch creation, updates, and deletion validate the entire batch first and leave no partial changes on failure
 - DAG validation for active tasks rolls back the entire dependency batch when an update creates a cycle
 - A task is runnable when it is `pending` and all dependencies are completed
 - The active task plan is written to `task_plan.json` inside the active conversation directory and bound by `conversation_id`
 - `/tasks` provides the full task-table view for reading only (press `q` to close); tasks are maintained by the orchestrator through the TaskManager tools, and the panel does not support direct add/edit/delete.
-- `DeleteAllTasks` provides a one-click topology reset capability, making it easy to start a fresh plan on complex
-  failures.
+- When deleting tasks with dependencies, the model must explicitly list every task to remove in `task_ids`; if any remaining task would depend on a deleted task, the tool returns the blocking tasks and leaves the plan unchanged.
+- Tool errors clearly identify the tool, parameter or task, cause, and suggested fix.
 
 ### 2.7 Concurrent Sub-Agents (`utils/teams.py`)
 
 The Team module supports:
 
-- accepting only tasks from the latest `GetRunnableTasks` frontier
+- accepting only tasks from the latest `GetTasks(runnable_only=true)` frontier
 - running multiple sub-agents concurrently with `asyncio.gather`
-- having the orchestrator sync final task statuses through `UpdateTasksStatus`
+- having the orchestrator sync final task statuses through `UpdateTasks`
 - writing a dedicated JSONL trace per sub-agent
 - aggregating reports from one delegation batch into a combined report
 
@@ -758,7 +755,7 @@ flowchart TD
     PA --> WD["workdir/.makecode/"]
     TUI --> R1["Content / Tools / Task\nBackground / Sub-Agent"]
 
-    TM --> RQ["GetRunnableTasks\nRunnable Frontier"]
+    TM --> RQ["GetTasks(runnable_only=true)\nRunnable Frontier"]
     RQ --> T
 
     T --> A1["Sub-Agent 1"]
@@ -825,7 +822,7 @@ A typical flow looks like this:
 2. The orchestrator decides whether to create or update a TaskManager plan first.
 3. The model returns tool calls.
 4. The orchestrator executes those tools and feeds results back.
-5. If parallel work exists, it calls `GetRunnableTasks` first.
+5. If parallel work exists, it calls `GetTasks(runnable_only=true)` first.
 6. It delegates the latest runnable frontier through `DelegateTasks`.
 7. Sub-agents finish and return reports.
 8. The orchestrator continues until it can produce the final answer.
@@ -1246,7 +1243,7 @@ New events (existing event shapes are unchanged):
 - `tool_status`: emitted twice per tool execution. `status` is `start` (after `tool_use`, before argument validation and execution, without `elapsed_ms`) or `completed`/`error` (after `tool_result`, with `elapsed_ms`); fields are `tool_use_id`, `name`, `status`, and `elapsed_ms`; `system/init.capabilities.tool_status_channel` is `stream-json-tool-status-v1`.
 - `tool_progress`: incremental tool output during execution (for example `RunTerminalCommand` stdout/stderr) with `tool_use_id`, `name`, and `output_delta`. Emitted only with `--include-partial-messages`, alongside `assistant_delta`; `system/init.capabilities.tool_progress_channel` is `stream-json-tool-progress-v1`.
 - `heartbeat`: emitted only at genuine progress points (model stream chunks, model request completion, tool output, tool completion), throttled to once every 15 seconds and never driven by an idle timer, so a stuck tool cannot keep resetting external idle timeouts. Fields: `phase` (`model_stream`/`model_request`/`tool_progress`/`tool_completed`), `tool_name`, `elapsed_ms` (time since the turn started), and `busy`; `system/init.capabilities.heartbeat_channel` is `stream-json-heartbeat-v1`.
-- `task_update`: emitted after a task management tool (`CreateTasks`, `UpdateTasksContent`, `UpdateTasksStatus`, `UpdateTasksDependencies`, `DeleteAllTasks`) succeeds, with a full task snapshot in `tasks` as `[{task_id, subject, description, status, depend_on, is_runnable}]`; `description` is an empty string when unset and `is_runnable` indicates whether the task is currently runnable; `system/init.capabilities.task_update_channel` is `stream-json-task-update-v1`.
+- `task_update`: emitted after a task management tool (`CreateTasks`, `UpdateTasks`, `DeleteTasks`) succeeds, with a full task snapshot in `tasks` as `[{task_id, subject, description, status, depend_on, is_runnable}]`; `description` is an empty string when unset and `is_runnable` indicates whether the task is currently runnable; `system/init.capabilities.task_update_channel` is `stream-json-task-update-v1`.
 - `injection`: emitted after injection context is actually appended and saved and before the next model request. Fields: `tokens` (applied opaque dedupe tokens, flattened, deduplicated, and order-preserving) and `count` (number of applied injection records; one notification control message or one generic `enqueue_injection` call counts as 1, and `count` remains greater than 0 when `tokens` is empty). It carries no metadata/notification semantics; `system/init.capabilities.injection_channel` is `stream-json-injection-v1`.
 - `control_ack`: immediate acknowledgement emitted after receiving an interrupt, with `action`, `status` (`accepted`/`idle`/`skipped`), `scope` (`turn`/`ask_user`/`none`), `reason`, optional `request_id`, optional `turn_id`, and `session_id`; `system/init.capabilities.interrupt_ack_channel` is `stream-json-interrupt-ack-v1`. The ack only reports acceptance/scope; the Turn's `result` remains the final terminal state.
 - `result` includes `turn_id` when available (the user-supplied Turn ID or MakeCode-generated Turn ID).
@@ -1326,7 +1323,7 @@ Important built-in rules include:
 
 - Prefer File tools for file reads, writes, and edits; default to terminal searches (e.g., `grep`/`rg`/`find`).
 - Regular file reads, writes, and edits should not rely on shell commands.
-- Always call `GetRunnableTasks` before delegation.
+- Always call `GetTasks(runnable_only=true)` before delegation.
 - `DelegateTasks` only accepts tasks from the latest runnable frontier.
 - Only parallel-safe and independent tasks should be delegated concurrently.
 - Terminal commands must be non-interactive and safe.
@@ -1403,6 +1400,6 @@ Make sure:
 
 Common causes:
 
-- the task is not in the latest `GetRunnableTasks` result
+- the task is not in the latest `GetTasks(runnable_only=true)` result
 - some dependencies are not completed yet
 - duplicated or unknown task IDs were passed in

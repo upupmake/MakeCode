@@ -119,31 +119,29 @@ MakeCode 采用严格的工作区（Workspace）隔离机制。所有路径和�
 
 TaskManager 提供：
 
-- `CreateTasks`（通过列表批量创建任务）
-- `UpdateTasksStatus`（通过列表批量更新任务状态）
-- `UpdateTasksDependencies`（通过列表原子更新任务依赖）
-- `UpdateTasksContent`（通过列表批量更新任务标题和描述）
-- `DeleteAllTasks`（带强制安全确认）
-- `GetRunnableTasks`
-- `GetTaskTable`
+- `CreateTasks`（通过列表批量创建任务；`depend_on` 支持已有任务 ID 或同一创建批次的 `subject`，最终映射回 ID）
+- `UpdateTasks`（通过列表原子更新任务标题、描述、状态和依赖）
+- `DeleteTasks`（按模型显式提供的 `task_ids` 删除任务，不自动级联；剩余任务仍依赖被删任务时整批失败）
+- `GetTasks`（默认返回完整任务表；`runnable_only=true` 返回当前可执行 frontier）
 
 关键特性：
 
 - 任务状态支持：`pending` / `completed`
-- 批量创建、内容更新、状态更新和依赖更新会先校验完整批次，失败时不会保留部分修改。
+- 批量创建、更新和删除会先校验完整批次，失败时不会保留部分修改。
 - 活跃任务执行 DAG 校验，批量依赖更新产生环时回滚整个批次。
 - 可执行任务定义为：状态为 `pending` 且所有依赖均已完成。
 - 当前任务计划写入活动会话目录中的 `task_plan.json`，并通过 `conversation_id` 与对话绑定。
 - `/tasks` 提供完整任务表格视图，仅供查看（按 `q` 关闭）；任务由编排器通过 TaskManager 工具维护，界面中不支持直接增删改。
-- `DeleteAllTasks` 提供了一键清空重置任务拓扑的能力，方便在复杂场景下推翻重来。
+- 删除具有依赖关系的任务时，模型必须在 `task_ids` 中显式列出全部待删除任务；若删除后仍有剩余任务依赖被删任务，工具返回阻塞任务列表并保持计划不变。
+- 工具错误会明确指出出错的工具、参数或任务、原因以及下一步修正方式。
 
 ### 2.7 并发子智能体（`utils/teams.py`）
 
 Team 模块支持：
 
-- 仅接受来自最新 `GetRunnableTasks` 的任务进行委派。
+- 仅接受来自最新 `GetTasks(runnable_only=true)` 的任务进行委派。
 - 用 `asyncio.gather` 并发运行多个子智能体。
-- 执行完成后由编排器通过 `UpdateTasksStatus` 回写任务状态。
+- 执行完成后由编排器通过 `UpdateTasks` 回写任务状态。
 - 为每个子智能体保存独立 JSONL trace。
 - 汇总本轮所有子智能体报告，返回统一报告文本。
 
@@ -736,7 +734,7 @@ flowchart TD
     PA --> WD["workdir/.makecode/"]
     TUI --> R1["Content / Tools / Task\nBackground / Sub-Agent"]
 
-    TM --> RQ["GetRunnableTasks\nRunnable Frontier"]
+    TM --> RQ["GetTasks(runnable_only=true)\nRunnable Frontier"]
     RQ --> T
 
     T --> A1["Sub-Agent 1"]
@@ -800,7 +798,7 @@ flowchart TD
 2. 编排器基于系统策略决定是否先创建或更新 TaskManager 计划。
 3. 模型返回工具调用。
 4. 编排器执行工具并回填结果。
-5. 若存在可并行任务，则先调用 `GetRunnableTasks`。
+5. 若存在可并行任务，则先调用 `GetTasks(runnable_only=true)`。
 6. 对最新可执行前沿任务使用 `DelegateTasks` 并发委派。
 7. 子智能体完成后回传报告。
 8. 编排器继续推进后续任务，直到形成最终答案。
@@ -1220,7 +1218,7 @@ printf '%s\n' \
 - `tool_status`：每次工具执行输出两条，`status` 为 `start`（`tool_use` 之后、参数校验与执行之前，无 `elapsed_ms`）或 `completed`/`error`（`tool_result` 之后，带 `elapsed_ms`），字段 `tool_use_id`、`name`、`status`、`elapsed_ms`；`system/init.capabilities.tool_status_channel` 为 `stream-json-tool-status-v1`。
 - `tool_progress`：工具执行期间的增量输出（如 `RunTerminalCommand` 的 stdout/stderr），字段 `tool_use_id`、`name`、`output_delta`；仅在 `--include-partial-messages` 时输出，与 `assistant_delta` 同级；`system/init.capabilities.tool_progress_channel` 为 `stream-json-tool-progress-v1`。
 - `heartbeat`：仅在真实进展点输出（模型流式输出、模型请求完成、工具输出、工具完成），15 秒节流，不依赖定时器空转，因此卡住的工具不会持续重置外部空闲超时；字段 `phase`（`model_stream`/`model_request`/`tool_progress`/`tool_completed`）、`tool_name`、`elapsed_ms`（本轮已用时间）、`busy`；`system/init.capabilities.heartbeat_channel` 为 `stream-json-heartbeat-v1`。
-- `task_update`：任务管理类工具（`CreateTasks`、`UpdateTasksContent`、`UpdateTasksStatus`、`UpdateTasksDependencies`、`DeleteAllTasks`）成功执行后输出完整任务快照，字段 `tasks` 为 `[{task_id, subject, description, status, depend_on, is_runnable}]`；`description` 为空时为空串，`is_runnable` 表示该任务当前是否可执行；`system/init.capabilities.task_update_channel` 为 `stream-json-task-update-v1`。
+- `task_update`：任务管理类工具（`CreateTasks`、`UpdateTasks`、`DeleteTasks`）成功执行后输出完整任务快照，字段 `tasks` 为 `[{task_id, subject, description, status, depend_on, is_runnable}]`；`description` 为空时为空串，`is_runnable` 表示该任务当前是否可执行；`system/init.capabilities.task_update_channel` 为 `stream-json-task-update-v1`。
 - `injection`：每次实际注入上下文 append 并保存成功后、下一次模型请求前输出；字段 `tokens`（本次实际应用的 opaque dedupe tokens，展平去重保序）、`count`（本次实际应用的注入记录数，一条 notification 控制消息或一次通用 `enqueue_injection` 均算 1；`tokens` 为空时 `count` 仍大于 0）；不包含 metadata/notification 语义；`system/init.capabilities.injection_channel` 为 `stream-json-injection-v1`。
 - `control_ack`：收到 interrupt 后立即输出的受理回执，字段 `action`、`status`（`accepted`/`idle`/`skipped`）、`scope`（`turn`/`ask_user`/`none`）、`reason`、可选 `request_id`、可选 `turn_id`、`session_id`；`system/init.capabilities.interrupt_ack_channel` 为 `stream-json-interrupt-ack-v1`。ack 只表示受理/作用域，最终终态仍是该轮 `result`。
 - `result` 在可用时包含 `turn_id`（用户输入透传或 MakeCode 生成的轮次 ID）。
@@ -1295,7 +1293,7 @@ headless 每轮请求前会执行与 TUI 相同的两层上下文压缩，并通
 
 - 文件读取、写入与编辑优先使用 File 工具；搜索默认使用终端命令（如 `grep`/`rg`/`find`）。
 - 常规文件读写与编辑不应依赖终端命令完成。
-- 委派前必须先调用 `GetRunnableTasks`。
+- 委派前必须先调用 `GetTasks(runnable_only=true)`。
 - `DelegateTasks` 只允许处理最新可执行前沿中的任务。
 - 仅适合并行且彼此独立的任务才能并发委派。
 - 终端命令必须是非交互式、安全的命令。
@@ -1371,6 +1369,6 @@ headless 每轮请求前会执行与 TUI 相同的两层上下文压缩，并通
 
 常见原因：
 
-- 任务不在最新 `GetRunnableTasks` 返回结果中
+- 任务不在最新 `GetTasks(runnable_only=true)` 返回结果中
 - 任务存在依赖未完成
 - 传入了重复或不存在的任务 ID

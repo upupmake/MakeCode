@@ -1437,6 +1437,53 @@ def test_task_update_defaults_missing_description_and_is_runnable(tmp_path, monk
     ]
 
 
+@pytest.mark.parametrize(
+    ("tool_name", "arguments", "expected_updates"),
+    [
+        (
+            "UpdateTasks",
+            {"tasks": [{"task_id": "1", "status": "completed"}]},
+            1,
+        ),
+        ("DeleteTasks", {"task_ids": ["1"]}, 1),
+        ("GetTasks", {"runnable_only": True}, 0),
+    ],
+)
+def test_task_update_events_for_new_task_tools(
+    tmp_path,
+    monkeypatch,
+    tool_name,
+    arguments,
+    expected_updates,
+):
+    events = []
+    monkeypatch.setattr(
+        runtime_module.tasks_module.TASK_MANAGER,
+        "get_task_table",
+        lambda **kwargs: {"rows": []},
+    )
+    client = RecordingClient(
+        [
+            _tool_done(_call("t1", tool_name, arguments)),
+            _done("finished"),
+        ]
+    )
+    runtime = _runtime_with_tool(
+        tmp_path,
+        client,
+        lambda **kwargs: {"deleted_ids": ["1"]},
+        monkeypatch,
+        tool_name=tool_name,
+    )
+    runtime.event_handler = events.append
+
+    result = asyncio.run(runtime.run_turn("hi"))
+
+    assert result.text == "finished"
+    updates = [event for event in events if event["type"] == "task_update"]
+    assert len(updates) == expected_updates
+
+
 def test_run_turn_skips_task_update_for_other_tools_and_failed_tasks(
     tmp_path, monkeypatch
 ):

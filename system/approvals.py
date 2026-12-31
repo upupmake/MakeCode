@@ -20,12 +20,9 @@ TOOL_SELECTOR_MEMBERS: dict[str, frozenset[str]] = {
     "TaskManager": frozenset(
         {
             "CreateTasks",
-            "UpdateTasksContent",
-            "UpdateTasksStatus",
-            "UpdateTasksDependencies",
-            "DeleteAllTasks",
-            "GetRunnableTasks",
-            "GetTaskTable",
+            "UpdateTasks",
+            "DeleteTasks",
+            "GetTasks",
         }
     ),
     "Skills": frozenset({"LoadSkill"}),

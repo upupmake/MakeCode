@@ -131,4 +131,4 @@ CI 使用 Python 3.12：`.github/workflows/build.yml` 先跑 `quality`，再跑 
 - 文件操作优先使用 FileRead、FileCreate、FileEdit、FilePatch；终端用于构建、测试、git、包管理和文件/路径/文本搜索。
 - 破坏性或难以恢复的操作先向用户确认。不要用删除文件、杀进程、重置仓库等破坏性动作绕过障碍。
 - 不为了让检查通过而弱化测试、校验、离线哈希或安全限制；先定位根因。
-- 子代理不得并发修改同一文件；委派前先调用 `GetRunnableTasks`，只处理最新可执行前沿任务。
+- 子代理不得并发修改同一文件；委派前先调用 `GetTasks(runnable_only=true)`，只处理最新可执行前沿任务。

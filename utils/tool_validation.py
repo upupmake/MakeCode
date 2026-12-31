@@ -367,8 +367,6 @@ def validate_builtin_tool_arguments(
             f"- $: {exc} [validation_error]\n"
             f"Expected fields: {expected_fields}.",
         ) from exc
-    if tool_name == "UpdateTasksStatus" and arguments == {"tasks": []}:
-        return {"tasks": []}
     try:
         validated = model.model_validate(arguments)
     except ValidationError as exc:

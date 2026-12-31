@@ -171,10 +171,14 @@ class PromptPolicyTests(unittest.TestCase):
             if line.startswith(" - TaskManager planning tools")
         )
 
-        self.assertNotIn("DeleteAllTasks", planning_line)
-        self.assertIn("Destructive plan reset:", prompt)
-        self.assertIn("DeleteAllTasks — use only when the user explicitly requests", prompt)
-        self.assertIn("requires confirmation", prompt)
+        self.assertIn("CreateTasks, UpdateTasks, DeleteTasks, GetTasks", planning_line)
+        self.assertNotIn("UpdateTasksContent", planning_line)
+        self.assertIn("Task deletion:", prompt)
+        self.assertIn(
+            "DeleteTasks — removes only the explicitly listed task IDs",
+            prompt,
+        )
+        self.assertIn("Include all dependent task IDs explicitly", prompt)
 
     def test_memory_actions_match_mode_tool_availability(self):
         plan_prompt = self._orchestrator_prompt(plan_mode=True)
@@ -220,7 +224,10 @@ class PromptPolicyTests(unittest.TestCase):
         self.assertEqual(1, act_prompt.count("You are in Act Mode"))
         self.assertIn("Do not modify files, execute modification commands, or delegate tasks", plan_prompt)
         self.assertIn("stop modifications immediately and return to read-only planning", act_prompt)
-        self.assertIn("Before delegation, call GetRunnableTasks", act_prompt)
+        self.assertIn(
+            "Before delegation, call GetTasks(runnable_only=true)",
+            act_prompt,
+        )
         self.assertIn("user request or goal, limits and constraints", act_prompt)
         self.assertIn("allowed and disallowed scope", act_prompt)
         self.assertIn("expected output, verification evidence", act_prompt)

@@ -111,7 +111,7 @@ class TaskSpec(ToolArgumentsModel):
     task_id: str = Field(
         ...,
         min_length=1,
-        description="Task ID from TaskManager. Must come from GetRunnableTasks before delegation.",
+        description="Task ID from TaskManager. Must come from GetTasks(runnable_only=true) before delegation.",
     )
     role_name: str = Field(
         ..., description="The role of the sub-agent (e.g., 'Frontend Developer')."
@@ -147,8 +147,8 @@ class DelegateTasks(ToolArgumentsModel):
     """
     Delegate multiple runnable TaskManager tasks to specialized sub-agents concurrently.
     HARD RULES:
-    1) You MUST use TaskManager topology planning first (CreateTasks/UpdateTasksDependencies).
-    2) You MUST call GetRunnableTasks immediately before this tool.
+    1) You MUST use TaskManager topology planning first (CreateTasks/UpdateTasks).
+    2) You MUST call GetTasks(runnable_only=true) immediately before this tool.
     3) Every item.task_id MUST be in the current runnable frontier.
     4) Non-runnable task IDs are rejected.
     5) DelegateTasks requires at least two tasks. Execute single tasks, serial task chains, and batches of trivial tasks directly in the Orchestrator.
@@ -292,7 +292,7 @@ class TeammateManager:
         if unknown_ids:
             raise ValueError(
                 f"Unknown task_id(s): {unknown_ids}. "
-                "Create tasks in TaskManager first, then call GetRunnableTasks."
+                "Create tasks in TaskManager first, then call GetTasks(runnable_only=true)."
             )
 
         runnable_ids = {t["id"] for t in tasks_module.TASK_MANAGER.get_runnable_tasks()}
@@ -306,7 +306,7 @@ class TeammateManager:
                 runnable_ids, key=lambda x: (0, int(x)) if x.isdigit() else (1, x)
             )
             raise ValueError(
-                "DelegateTasks only accepts runnable tasks from TaskManager.GetRunnableTasks. "
+                "DelegateTasks only accepts runnable tasks from TaskManager.GetTasks(runnable_only=true). "
                 f"Non-runnable task_id(s): {non_runnable}. Current runnable: {runnable_list}."
             )
 
@@ -815,7 +815,7 @@ TEAM_NAMESPACE = {
     "name": "Team",
     "description": (
         "Sub-agent delegation tools. DelegateTasks requires a worthwhile batch of at least two tasks and must "
-        "be called only after TaskManager topology planning and a fresh GetRunnableTasks query. Each delegated "
+        "be called only after TaskManager topology planning and a fresh GetTasks(runnable_only=true) query. Each delegated "
         "item must include a runnable task_id. Delegate only when all tasks are fully independent, safe to run "
         "in parallel, and have enough complexity or parallel benefit to justify delegation. Execute single tasks, "
         "serial task chains, and batches of trivial tasks directly in the Orchestrator. Do not delegate tasks that "

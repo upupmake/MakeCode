@@ -831,10 +831,11 @@ def test_responses_tool_strict_preserves_source_without_mutation(strict, shape, 
     assert tools == original
 
 
-def test_responses_preserves_builtin_strict_settings_and_only_file_read_allows_omissions():
+def test_responses_preserves_builtin_strict_settings_and_allowed_omissions():
     import main as main_module
     from tools.todo import TODO_TOOLS
     from utils import memory
+    optional_tools = {"FileRead", "GetTasks"}
 
     tools = (main_module.COMMON_TOOLS + main_module.MEMORY_RECALL_TOOLS
              + main_module.MEMORY_SELF_MANAGEMENT_TOOLS + main_module.SKILL_TOOLS
@@ -846,10 +847,10 @@ def test_responses_preserves_builtin_strict_settings_and_only_file_read_allows_o
                    for candidate in (tool["tools"] if tool.get("type") == "namespace" else [tool])]
     for tool in definitions:
         function = tool["function"]
-        assert function["strict"] is (function["name"] != "FileRead")
+        assert function["strict"] is (function["name"] not in optional_tools)
     formatted = format_openai_responses_tools(tools)
     assert len(formatted) == len(definitions)
-    assert all(tool["strict"] is (tool["name"] != "FileRead") for tool in formatted)
+    assert all(tool["strict"] is (tool["name"] not in optional_tools) for tool in formatted)
     assert all(tool["parameters"]["additionalProperties"] is False for tool in formatted)
 
 

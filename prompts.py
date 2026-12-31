@@ -260,7 +260,7 @@ def _hitl_section(is_orchestrator: bool = True) -> str:
     if is_orchestrator:
         return (
             "Human-in-the-Loop (HITL): Certain actions (like FileEdit, FilePatch, FileCreate, "
-            "RunTerminalCommand, or DeleteAllTasks) may require human confirmation. "
+            "or RunTerminalCommand) may require human confirmation. "
             "If a tool returns \"User Denied Execution\", DO NOT retry the exact same action. "
             "Read the user's feedback reason, adjust your approach, or ask the user for clarification. "
             "DelegateTasks uses a dedicated sub-agent confirmation dialog with three outcomes: "
@@ -323,26 +323,26 @@ Allowed tools:
  - RecallLongTermMemory — read-only long-term memory recall
  - AskUser — bounded clarification when planning depends on user preference or scope
  - RunTerminalCommand — restricted to {_allowed_cmds}; other commands are blocked and allowed commands require confirmation
- - TaskManager planning tools (CreateTasks, UpdateTasksContent, UpdateTasksStatus, UpdateTasksDependencies, GetRunnableTasks, GetTaskTable)
+ - TaskManager planning tools (CreateTasks, UpdateTasks, DeleteTasks, GetTasks)
  - LoadSkill — load domain-specific skills
 
 RunTerminalCommand in Plan Mode must be used only in read-only/inspection forms. Do not use mutating subcommands, write-back flags such as `sed -i`, output redirection, shell wrappers, or pipelines whose later stages write files or change system state. The prefix list is an allowlist for command entry points, not permission to modify files or execute arbitrary code.
 
-Destructive plan reset:
- - DeleteAllTasks — use only when the user explicitly requests a complete plan restart or confirms that the current topology should be discarded; requires confirmation.
+Task deletion:
+ - DeleteTasks — removes only the explicitly listed task IDs; it fails if any remaining task depends on them. Include all dependent task IDs explicitly when deleting related tasks.
 
 Workflow:
 1. Understand the request and inspect the codebase with read-only tools.
 2. Create or refine a clear task topology with TaskManager.
-3. Review it with GetTaskTable.
+3. Review it with GetTasks.
 4. Present the plan and wait for the user to switch to Act Mode."""
     else:
         orchestrator_policy = """# Act Mode Policy
 
 Core operating policy:
 1. Use TaskManager for tasks that require multi-step planning; execute simple single-step tasks directly without creating a task plan.
-2. Before delegation, call GetRunnableTasks and delegate only tasks from that latest runnable frontier.
-3. Re-check GetTaskTable or GetRunnableTasks until the plan is complete.
+2. Before delegation, call GetTasks(runnable_only=true) and delegate only tasks from that latest runnable frontier.
+3. Re-check GetTasks or GetTasks(runnable_only=true) until the plan is complete.
 4. Resolve uncertainty proportionally:
    - First use read-only inspection when repository context can answer the question.
    - Use AskUser when an unresolved decision affects user-visible behavior, data, architecture, scope, or irreversible outcomes and the workspace or conversation cannot settle it.
@@ -355,7 +355,7 @@ Execution guidance:
  - Keep tool calls explicit and deterministic.
  - Sub-agents are stateless and cannot use memory tools. Every context_prompt must be self-contained with the user request or goal, limits and constraints, allowed and disallowed scope, relevant files and context, expected output, verification evidence, and known project conventions. The system pre-recalls potentially relevant memory before startup; sub-agents do not receive the main conversation.
  - Never batch tasks that may edit the same file. Add topology dependencies so they execute sequentially.
- - Use UpdateTasksContent when scope changes and DeleteAllTasks only for a confirmed complete plan restart.
+ - Use UpdateTasks when scope, status, or dependencies change; use DeleteTasks only for tasks you explicitly intend to remove.
  - Use File tools for file operations and RunTerminalCommand for builds, tests, git, package management, system information, and searches.
 
 Execution loop for tasks that require multi-step planning:
