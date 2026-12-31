@@ -343,7 +343,11 @@ class AgentRuntime:
         self.store.activate(snapshot)
         self.messages = list(snapshot.messages)
         self._definitions = []
-        self._activate_workspace()
+        self._activate_workspace(
+            task_plan=snapshot.task_plan,
+            sub_agent_history=snapshot.sub_agent_history,
+            force=True,
+        )
 
     def reset(self) -> None:
         self.store.reset()
@@ -510,9 +514,26 @@ class AgentRuntime:
             "plan_mode": self.plan_mode,
         }
 
-    def _activate_workspace(self) -> None:
+    def _activate_workspace(
+        self,
+        *,
+        task_plan: dict[str, Any] | None = None,
+        sub_agent_history: list[dict[str, Any]] | None = None,
+        force: bool = False,
+    ) -> None:
         path = self.store.ensure_active()
         if not self.store.persist:
+            if force and self.store.active_id is not None:
+                tasks_module.activate_conversation(
+                    path.parent,
+                    self.store.active_id,
+                    task_plan,
+                )
+                teams_module.activate_conversation(
+                    path.parent,
+                    self.store.active_id,
+                    sub_agent_history,
+                )
             tasks_module.TASK_MANAGER.persist = False
             return
         tasks_module.TASK_MANAGER.persist = True
@@ -520,10 +541,10 @@ class AgentRuntime:
         if conversation_id is None:
             return
         root = path.parent
-        if tasks_module.TASK_MANAGER.conversation_id != conversation_id:
-            tasks_module.activate_conversation(root, conversation_id)
-        if teams_module.TEAM.conversation_id != conversation_id:
-            teams_module.activate_conversation(root, conversation_id)
+        if force or tasks_module.TASK_MANAGER.conversation_id != conversation_id:
+            tasks_module.activate_conversation(root, conversation_id, task_plan)
+        if force or teams_module.TEAM.conversation_id != conversation_id:
+            teams_module.activate_conversation(root, conversation_id, sub_agent_history)
         SKILL_LOADER.refresh_workspace()
 
     def _system_prompt(self) -> str:

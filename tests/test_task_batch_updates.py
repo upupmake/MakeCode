@@ -2,6 +2,11 @@ from pathlib import Path
 
 import pytest
 
+import system.agent_runtime as runtime_module
+from system.agent_runtime import AgentRuntime
+from system.tool_registry import ToolRegistry
+from utils import tasks as tasks_module
+from utils.conversations import ConversationStore
 from utils.llm_client import AsyncChatAPIClient
 from utils.tasks import (
     TASK_MANAGER_TOOLS,
@@ -422,3 +427,41 @@ def test_in_memory_mode_skips_disk_write(tmp_path: Path) -> None:
 
     assert [task["subject"] for task in created] == ["one"]
     assert conversation.joinpath("task_plan.json").exists() is False
+
+
+def test_runtime_restore_loads_persisted_task_plan(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        runtime_module.SKILL_LOADER,
+        "refresh_workspace",
+        lambda *args, **kwargs: None,
+    )
+    store = ConversationStore(tmp_path / "conversations")
+    path = store.save_messages(
+        [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "previous"},
+        ]
+    )
+    conversation_id = store.active_id
+    root = path.parent
+    manager = TaskManager(root, conversation_id)
+    manager.create_tasks([
+        {"subject": "Persisted task", "status": "pending"},
+    ])
+    snapshot = store.load(path)
+
+    runtime = AgentRuntime(
+        store=ConversationStore(tmp_path / "conversations"),
+        registry=ToolRegistry(include_ask_user=False),
+    )
+    previous_manager = tasks_module.TASK_MANAGER
+    previous_team = runtime_module.teams_module.TEAM
+    runtime.restore(snapshot)
+    try:
+        table = tasks_module.TASK_MANAGER.get_tasks()
+        assert tasks_module.TASK_MANAGER.conversation_id == conversation_id
+        assert table["summary"]["total"] == 1
+        assert table["rows"][0]["subject"] == "Persisted task"
+    finally:
+        tasks_module.TASK_MANAGER = previous_manager
+        runtime_module.teams_module.TEAM = previous_team
